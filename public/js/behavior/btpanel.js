@@ -140,6 +140,9 @@ export class BehaviorPanel {
     });
     this.wantPython();
     this.listTrees();
+    // The CRAM console (the mirror, and Python in the CRAM kernel), loaded with its module.
+    import('../cram/console.js').then(({ CramConsole }) => { this.cramConsole = new CramConsole(app, this.body); })
+      .catch((err) => console.warn('CRAM console:', err));
     this.examplesLoaded = fetch(new URL('index.json', EXAMPLES)).then((r) => r.json())
       .then((list) => Promise.all(list.map(async ({ name, file }) => [name, {
         text: await fetch(new URL(file, EXAMPLES)).then((r) => r.text()), format: formatOfFile(file), file }])))

@@ -1034,7 +1034,22 @@ def _renamed(S, tag):
             "fingers": [[a, r(b), j] for a, b, j in S["fingers"]]}
 
 
-def _passive_xml(path, tmp, prefix=""):
+def _prefix_names(top, prefix, joints=True):
+    """`prefix` before the names of the bodies (and the joints, if `joints`) of the MJCF
+    `top` (its root element), and where they are named (excludes, welds, cameras,
+    equalities, tendons, actuators)."""
+    bodies = {b.get("name") for b in top.iter("body") if b.get("name")}
+    jnames = {j.get("name") for t in ("joint", "freejoint") for j in top.iter(t) if j.get("name")} if joints else set()
+    for e in top.iter():
+        for k in ("name", "body1", "body2", "body", "targetbody"):
+            if e.get(k) in bodies and (k != "name" or e.tag == "body"):
+                e.set(k, prefix + e.get(k))
+        for k in ("name", "joint", "joint1", "joint2", "jointinparent"):
+            if e.get(k) in jnames and (k != "name" or e.tag in ("joint", "freejoint")):
+                e.set(k, prefix + e.get(k))
+
+
+def _passive_xml(path, tmp, prefix="", joints=False):
     """A robot CRAM does not control (`path`: its MJCF), as CRAM's world takes it in (a
     copy in `tmp`, the lobby's unchanged): the joints of its root bodies a free joint
     instead (a planar base's x, y and yaw: CRAM's MJCF reader takes several joints in one
@@ -1042,7 +1057,8 @@ def _passive_xml(path, tmp, prefix=""):
     walking robot's, kept, named <root>_pose: its pose set as a whole), its actuators and
     keyframes taken out; `prefix` before each of its bodies' names (and where they are named:
     excludes, welds, cameras), so two robots' bodies of one name (TIAGo's and GARMI's base_link)
-    are two in CRAM's world (its joints keep theirs: the lobby's state is taken by them).
+    are two in CRAM's world (its joints keep theirs: the lobby's state is taken by them;
+    joints: theirs prefixed too, the mirror's: two of one model).
     Returns the copy's path and the joints taken out, {root body: [(name, type, axis)]} (a
     free one's: [])."""
     import xml.etree.ElementTree as ET
@@ -1054,11 +1070,7 @@ def _passive_xml(path, tmp, prefix=""):
             if c.get(k) is not None:
                 c.set(k, os.path.normpath(os.path.join(here, c.get(k))))
     if prefix:
-        names = {b.get("name") for b in top.iter("body") if b.get("name")}
-        for e in top.iter():
-            for k in ("name", "body1", "body2", "body", "targetbody"):
-                if e.get(k) in names and (k != "name" or e.tag == "body"):
-                    e.set(k, prefix + e.get(k))
+        _prefix_names(top, prefix, joints)
     gone = {}
     for b in top.find("worldbody").findall("body"):
         for j in [j for j in b if j.tag in ("joint", "freejoint")]:
@@ -2301,7 +2313,7 @@ def garmi_sync(base, joints, poses=None, env_joints=None, held_here=None, passiv
         return _failed(e)
 
 
-def _move_and_close(drawer_body, arm, context):
+def _move_and_close(drawer_body, arm, context, world=None):
     """The drawer whose body is `drawer_body` closed by its handle: coraplex's
     MoveAndOpenAction.from_handle_by_closest_grasps with CloseAction for its OpenAction
     (coraplex has no MoveAndCloseAction: the drive to where the handle can be worked from,
@@ -2313,7 +2325,7 @@ def _move_and_close(drawer_body, arm, context):
     from coraplex.datastructures.enums import ReachFraction
     P = inspect.getmodule(MoveAndOpenAction)  # (its names: a, variable, flat_variable, GraspsByCloseness, ...)
     from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer
-    world = GARMI["world"]
+    world = world or GARMI["world"]
     [drawer] = [d for d in world.get_semantic_annotations_by_type(Drawer) if d.root.name.name == drawer_body]
     handle_pose = Pose(reference_frame=drawer.handle.root)
     standing = P.variable(Pose, domain=P.ReachabilityLocation(target_pose=handle_pose, arm=arm,
@@ -2417,3 +2429,498 @@ def garmi_act(action, base, joints, poses=None, obj=None, target=None, collision
         return out
     except Exception as e:
         return _failed(e)
+
+
+# ---- The mirror: one CRAM world following the lobby (public/js/cram/mirror.js) ----
+#
+# mirror.js sends the lobby's things and state (mirror_sync) while the page lives; the
+# world stays here between the cells, whatever plans for it: mirror_plan from a tree
+# (lobby.CramPlan) or from the CRAM console, or any code of one's own (MIRROR.world,
+# MIRROR.robot("r5"), body("r1/top_drawer")). The lobby's names: a thing "r3" is CRAM's
+# body "r3" (an object), or its bodies and joints "r3_<name>" (an environment, a robot CRAM
+# does not drive: two of one model are two), or a robot of CRAM's own names (one CRAM drives,
+# CONTROLLED: one of each model; a second is one it does not drive). "r1/top_drawer" in a
+# call: CRAM's "r1_top_drawer".
+
+CONTROLLED = {  # the lobby's robots CRAM drives, by model: how (its class here)
+    "mjcf_assets/robots/aicor/garmi_planar/garmi_planar.xml": "garmi",
+}
+OBJECT_KINDS = (("bowl", "Bowl"), ("spoon", "Spoon"), ("cup", "Cup"), ("mug", "Mug"), ("milk", "Milk"),
+                ("cereal", "Cereal"), ("knife", "Knife"), ("fork", "Fork"), ("plate", "Plate"))
+                # an object's semantic annotation: the first whose word is in its model's name (one CRAM has)
+MIRROR_HELD_KEEP = 0.10   # m: an object CRAM's hand holds stays in it while the lobby has it this near (else it fell)
+MIRROR_PUT_TOL = 0.015    # m: one CRAM has put down left where CRAM has it while the lobby has it this near
+MIRROR_IN_DRAWER = (0.005, 0.01, 0.06)  # m: an object in a drawer's box (its floor and walls, in its frame) by this
+                                         # much (across, below, above): it moves with the drawer (in it in CRAM's world)
+GARMI_BASE = (("base_x", 1.0), ("base_y", 1.0), ("base_yaw", 1.0))  # the lobby's GARMI's base's planar joints' actuators
+GARMI_GRIPPERS = ("left_gripper", "right_gripper")
+_KIND_ORDER = {"environment": 0, "object": 1, "robot": 2}
+
+
+def _cram_name(n):
+    """The lobby's "r1/top_drawer" as CRAM's body name "r1_top_drawer"; "r4" as it is."""
+    n = str(n)
+    return n.replace("/", "_", 1) if "/" in n else n
+
+
+def _object_kind(model):
+    """The semantic annotation class of the object `model` (OBJECT_KINDS), or None."""
+    import semantic_digital_twin.semantic_annotations.semantic_annotations as S
+    name = os.path.basename(model).lower()
+    return next((getattr(S, c) for w, c in OBJECT_KINDS if w in name and hasattr(S, c)), None)
+
+
+def _prefixed_xml(path, tmp, prefix):
+    """A copy of the MJCF `path` in `tmp`, its bodies' and joints' names `prefix`ed
+    (_prefix_names), its compiler's directories made absolute."""
+    import xml.etree.ElementTree as ET
+    tree = ET.parse(path)
+    top = tree.getroot()
+    here = os.path.dirname(os.path.abspath(path))
+    for c in top.iter("compiler"):
+        for k in ("meshdir", "texturedir", "assetdir"):
+            if c.get(k) is not None:
+                c.set(k, os.path.normpath(os.path.join(here, c.get(k))))
+    _prefix_names(top, prefix)
+    os.makedirs(tmp, exist_ok=True)
+    out = os.path.join(tmp, os.path.basename(path))
+    tree.write(out)
+    return out
+
+
+def _drawer_boxes(path):
+    """{drawer body: (lo, hi)}: each drawer's (as _cram_env finds them) box in its frame, of
+    its own collision geoms (its floor and walls)."""
+    m = mujoco.MjModel.from_xml_path(path)
+    out = {}
+    for j in range(m.njnt):
+        lo, hi = m.jnt_range[j]
+        if m.jnt_type[j] != mujoco.mjtJoint.mjJNT_SLIDE or not ((lo < 0 and abs(hi) < 1e-9) or (abs(lo) < 1e-9 and hi > 0)):
+            continue
+        b = m.jnt_bodyid[j]
+        pts = []
+        for g in range(m.ngeom):
+            if m.geom_bodyid[g] != b or not (m.geom_contype[g] or m.geom_conaffinity[g]):
+                continue
+            c, h = m.geom_aabb[g][:3], m.geom_aabb[g][3:]
+            R = np.zeros(9)
+            mujoco.mju_quat2Mat(R, m.geom_quat[g])
+            R = R.reshape(3, 3)
+            for sx in (-1, 1):
+                for sy in (-1, 1):
+                    for sz in (-1, 1):
+                        pts.append(m.geom_pos[g] + R @ (c + h * [sx, sy, sz]))
+        if pts:
+            pts = np.array(pts)
+            out[m.body(b).name] = (pts.min(0), pts.max(0))
+    return out
+
+
+class Mirror:
+    """CRAM's world as the lobby has it (mirror_sync builds it and keeps it so)."""
+
+    def __init__(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp(prefix="lobby_mirror_")
+        self.world = None
+        self.things = {}       # name: {model, kind, at, role ("environment", "object", "garmi", "passive", "none"), ...}
+        self.robots = {}       # name: the robot CRAM drives (its semantic annotation)
+        self.passive = {}      # name: its root body
+        self.boxes = {}        # drawer body: (lo, hi) (_drawer_boxes)
+        self.state = {}        # the lobby's state, as last sent
+        self.base_frame = {}   # name: the lobby's base then (its pose, its planar joints): mirror_plan's base targets
+        self.put_down = set()  # objects CRAM's plans have put down
+        self.notes = {}        # name: why it is not in CRAM's world
+        self.key = None
+
+    # -- what is in it
+
+    def robot(self, name=None):
+        """The robot CRAM drives that is the lobby's `name` (None: the one there is)."""
+        if name is None:
+            if len(self.robots) != 1:
+                raise KeyError(f"robots CRAM drives here: {sorted(self.robots) or 'none'}; name one")
+            return next(iter(self.robots.values()))
+        return self.robots[str(name)]
+
+    def body(self, name):
+        return self.world.get_body_by_name(_cram_name(name))
+
+    def objects(self):
+        return [n for n, t in self.things.items() if t["role"] == "object"]
+
+    def annotation(self, name):
+        """The semantic annotation whose body is `name`, or None."""
+        import semantic_digital_twin.semantic_annotations.semantic_annotations as S
+        n = _cram_name(name)
+        for cls in {getattr(S, c) for _, c in OBJECT_KINDS if hasattr(S, c)}:
+            for a in self.world.get_semantic_annotations_by_type(cls):
+                if a.root.name.name == n:
+                    return a
+        return None
+
+    def holder(self, body):
+        """The lobby's name of the robot CRAM drives whose hand has `body`, or None."""
+        roots = {r.root: n for n, r in self.robots.items()}
+        p = body.parent_connection.parent
+        while p is not None and p is not self.world.root:
+            if p in roots:
+                return roots[p]
+            c = getattr(p, "parent_connection", None)
+            p = c.parent if c is not None else None
+        return None
+
+    def held(self, robot=None):
+        return [n for n in self.objects() if (h := self.holder(self.body(n))) is not None and (robot is None or h == robot)]
+
+    def info(self):
+        from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer
+        return {"things": {n: t["role"] for n, t in self.things.items()},
+                "annotations": {n: t.get("annotation") for n, t in self.things.items() if t["role"] == "object"},
+                "drawers": {d.root.name.name: d.handle and d.handle.root.name.name
+                            for d in self.world.get_semantic_annotations_by_type(Drawer)} if self.world else {},
+                "held": self.held() if self.world else [], "notes": self.notes}
+
+    # -- building it
+
+    def build(self, things):
+        """CRAM's world anew, with `things` (mirror.js's: {name, model, kind, at})."""
+        self.world = MJCFParser.from_xml_string('<mujoco model="lobby"/>').create_world()
+        self.things, self.robots, self.passive, self.boxes, self.put_down, self.notes = {}, {}, {}, {}, set(), {}
+        for t in sorted(things, key=lambda t: _KIND_ORDER.get(t["kind"], 3)):
+            self.add(t)
+
+    def add(self, t):
+        name, model, kind = t["name"], t["model"], t["kind"]
+        t = dict(t, role="none")
+        self.things[name] = t
+        if not str(model).startswith("mjcf_assets/"):
+            self.notes[name] = f"{model}: not of the library CRAM's session has (mjcf_assets/)"
+            return
+        path = ASSETS + model.removeprefix("mjcf_assets/")
+        x, y, z, yaw = [float(v) for v in t["at"]]
+        here = os.path.join(self.tmp, name)
+        os.makedirs(here, exist_ok=True)  # (each thing's copies: _passive_xml and _cram_env write into it)
+        try:
+            if kind == "environment":
+                src = _prefixed_xml(path, here, f"{name}_")
+                os.makedirs(os.path.join(here, "env"), exist_ok=True)
+                ew = WorldSpecification_from_mjcf(_cram_env(src, os.path.join(here, "env")))
+                self.world.merge_world_at_pose(ew, _tf(x, y, z, yaw))
+                self._annotate()
+                self.boxes.update(_drawer_boxes(src))
+                t["role"] = "environment"
+            elif kind == "object":
+                from semantic_digital_twin.specifications.connections import Connection6DoFSpecification
+                from semantic_digital_twin.specifications.kinematic_structure_entities import BodySpecification
+                os.makedirs(here, exist_ok=True)
+                mesh = _object_mesh(model, os.path.join(here, f"{name}.stl"))
+                pose = (self.state.get(name) or {}).get("pose") or [x, y, z, 1, 0, 0, 0]
+                spec = BodySpecification.mesh(name, mesh, parent_T_self=HomogeneousTransformationMatrix(data=_pose_matrix(pose).to_np()))
+                cls = _object_kind(model)
+                if cls is not None:
+                    cls.get_annotation_specification(name, spec, parent_connection_specification=Connection6DoFSpecification()
+                                                     ).spawn(self.world, parent=self.world.root)
+                else:
+                    spec.connection_specification = Connection6DoFSpecification()
+                    spec.spawn(self.world, parent=self.world.root)
+                t["role"], t["annotation"] = "object", cls and cls.__name__
+            elif kind == "robot" and CONTROLLED.get(model) == "garmi" and "garmi" not in {u["role"] for u in self.things.values()}:
+                from semantic_digital_twin.specifications.robots import RobotSpecification
+                _LOBBY_GARMI["path"] = path
+                st = self.state.get(name) or {}
+                bx, by, byaw = (*st["pose"][:2], _quat_yaw(st["pose"][3:7])) if st.get("pose") else (x, y, yaw)
+                robot = RobotSpecification(semantic_annotation_type=_lobby_garmi_class(), odom_T_robot_start=_tf(bx, by, 0, byaw),
+                                           drive_translation_velocity_limits=0.1, drive_rotation_velocity_limits=0.1).spawn(self.world)
+                _garmi_sync(self.world, robot, None, st.get("joints") or {})
+                self.robots[name] = robot
+                t["role"] = "garmi"
+            elif kind == "robot":
+                src, gone = _passive_xml(path, here, prefix=f"{name}_", joints=True)
+                pw = MJCFParser.from_file(src).create_world()
+                [root] = list(gone) if gone else [next(b for b in pw.bodies if b is not pw.root).name.name]
+                self.world.merge_world_at_pose(pw, _tf(x, y, z, yaw))
+                self.passive[name] = self.world.get_body_by_name(root)
+                t["role"] = "passive"
+        except Exception as e:
+            self.notes[name] = f"{type(e).__name__}: {e}"[:300]
+
+    def _annotate(self):
+        """The drawers (and what else CRAM's WorldReasoner finds) of the environments, and the
+        drawers' handles (_cram_env's), each once."""
+        from semantic_digital_twin.reasoning.world_reasoner import WorldReasoner
+        from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer, Handle
+        w = self.world
+        new = []
+        for a in WorldReasoner(w).infer_semantic_annotations():
+            root = getattr(a, "root", None)
+            if not any(getattr(b, "root", None) is root for b in w.get_semantic_annotations_by_type(type(a))):
+                new.append(a)
+        with w.modify_world():
+            w.add_semantic_annotations(new)
+        handles = []
+        for drawer in w.get_semantic_annotations_by_type(Drawer):
+            hn = f"{drawer.root.name.name}_handle"
+            if drawer.handle is None and w.is_kinematic_structure_entity_in_world_by_name(hn):
+                drawer.handle = Handle(root=w.get_body_by_name(hn))
+                handles.append(drawer.handle)
+        with w.modify_world():
+            w.add_semantic_annotations(handles)
+
+    # -- keeping it so
+
+    def sync(self, snap):
+        """The lobby's things (if given: those spawned or removed taken; a thing removed or
+        changed: the world built anew) and state (snap: mirror.js's snapshot)."""
+        out = {"rebuilt": False, "added": []}
+        if "state" in snap:
+            self.state = snap["state"]
+        if snap.get("things") is not None:
+            things = {t["name"]: t for t in snap["things"]}
+            gone = [n for n, t in self.things.items() if n not in things or things[n]["model"] != t["model"]]
+            if self.world is None or gone:
+                self.build(list(things.values()))
+                out["rebuilt"] = True
+            else:
+                for n, t in sorted(things.items(), key=lambda nt: _KIND_ORDER.get(nt[1]["kind"], 3)):
+                    if n not in self.things:
+                        self.add(t)
+                        out["added"].append(n)
+        if self.world is not None:
+            self.take_state(set(snap.get("playing") or []))
+        return out
+
+    def take_state(self, playing=()):
+        """The lobby's state (self.state) in CRAM's world, set at once (the world's state: no
+        world.modify_world but for an object to go into a drawer or out of it, or out of a
+        hand). What a robot playing a plan (`playing`) holds in CRAM's world, and what CRAM has
+        put down while one plays, stays as CRAM has it."""
+        w = self.world
+        for n, t in self.things.items():
+            st = self.state.get(n)
+            if not st:
+                continue
+            role, joints = t["role"], st.get("joints") or {}
+            if role in ("environment", "passive"):
+                for j, q in joints.items():
+                    cn = f"{n}_{j}"
+                    try:
+                        w.state[w.get_connection_by_name(cn).raw_dof.id].position = -float(q) if cn in TURNED else float(q)
+                    except Exception:
+                        pass  # (not CRAM's: a free joint, a planar base's, taken out)
+                if role == "passive" and st.get("pose"):
+                    self.passive[n].parent_connection.origin = HomogeneousTransformationMatrix(
+                        data=_pose_matrix(st["pose"]).to_np(), reference_frame=w.root)
+            elif role == "garmi":
+                robot = self.robots[n]
+                if st.get("pose"):
+                    p = st["pose"]
+                    robot.root.parent_connection.origin = _tf(p[0], p[1], 0, _quat_yaw(p[3:7]))
+                    self.base_frame[n] = (p[0], p[1], _quat_yaw(p[3:7]), {k: joints.get(k, 0.0) for k, _ in GARMI_BASE})
+                for j, q in joints.items():
+                    if "finger" in j or j.startswith("base_"):
+                        continue
+                    try:
+                        w.state[w.get_connection_by_name(j).raw_dof.id].position = float(q)
+                    except Exception:
+                        pass
+        w.notify_state_change()
+        for n in self.objects():
+            st = self.state.get(n)
+            if not st or not st.get("pose"):
+                continue
+            body = self.body(n)
+            M = _object_pose(st["pose"])
+            near = np.linalg.norm(M[:3, 3] - body.global_pose.to_np()[:3, 3])
+            h = self.holder(body)
+            if h is not None:
+                if h in playing or near < MIRROR_HELD_KEEP:
+                    continue  # (in CRAM's hand as its grasp has it)
+            elif n in self.put_down:
+                if playing or near < MIRROR_PUT_TOL:
+                    continue  # (where CRAM put it: the lobby's some mm off would put its fingers into it)
+                self.put_down.discard(n)
+            parent = self.container(M) or w.root
+            if body.parent_connection.parent is not parent:
+                w.move_branch(body, parent)
+                with w.modify_world():
+                    body.parent_connection.origin = HomogeneousTransformationMatrix(data=M, reference_frame=w.root)
+            else:
+                body.parent_connection.origin = HomogeneousTransformationMatrix(data=M, reference_frame=w.root)
+        w.notify_state_change()
+
+    def container(self, M):
+        """The drawer body a free body at `M` (4x4, the world's) lies in, or None."""
+        a, below, above = MIRROR_IN_DRAWER
+        for dn, (lo, hi) in self.boxes.items():
+            try:
+                D = self.world.get_body_by_name(dn).global_pose.to_np()
+            except Exception:
+                continue
+            p = np.linalg.inv(D) @ np.array([*M[:3, 3], 1.0])
+            if np.all(p[:2] >= lo[:2] - a) and np.all(p[:2] <= hi[:2] + a) and lo[2] - below <= p[2] <= hi[2] + above:
+                return self.world.get_body_by_name(dn)
+        return None
+
+    # -- planning in it
+
+    def plan(self, robot=None, action=None, obj=None, target=None, nodes=None, arm="right", collision_avoidance=True,
+             stride=1, drive_base=True, place_above=None, place_yaw=None):
+        """CRAM plans for the robot it drives that is the lobby's `robot` (None: the one there
+        is): an `action` ("park", "open" / "close" a drawer `obj` by its handle, "pick" `obj`,
+        "place" the held `obj` at `target` [x, y, z]: garmi_act's), or `nodes(context, robot)`'s
+        coraplex nodes (code of one's own), in its kinematic simulation of the world as the
+        lobby has it now. Returns the plan, for mirror.js to play (lobby_play): every step's
+        actuators' targets, its base's planar joints' too, its base's pose; held: what it
+        holds after."""
+        import coraplex.robot_plans.actions.composite.transporting as T
+        from coraplex.robot_plans.plan_transformations import MoveAndOpenAction
+        from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer
+        w = self.world
+        if w is None:
+            raise RuntimeError("no mirror yet: start it (lobby.cram_mirror() or the CRAM console's Sync)")
+        name = robot if robot is not None else (next(iter(self.robots)) if len(self.robots) == 1 else None)
+        rob = self.robot(name)
+        hand = rob.get_right_arm_if_specified() if arm == "right" else rob.get_left_arm_if_specified()
+        o = obj and _cram_name(obj)
+
+        def thing():
+            a = self.annotation(o)
+            if a is None:
+                raise ValueError(f"{obj}: no semantic annotation CRAM picks by (its model's name has none of "
+                                 f"{', '.join(w_ for w_, _ in OBJECT_KINDS)})")
+            return a
+
+        def drawer():
+            ds = [d for d in w.get_semantic_annotations_by_type(Drawer) if d.root.name.name == o]
+            if not ds:
+                raise ValueError(f"{obj}: no drawer; the drawers: {sorted(d.root.name.name for d in w.get_semantic_annotations_by_type(Drawer))}")
+            return ds[0]
+
+        def make(context):
+            if nodes is not None:
+                return list(nodes(context, rob))
+            if action == "park":
+                return [ParkArmsAction(arms=rob.all_arms)]
+            if action == "open":
+                return [MoveAndOpenAction.from_handle_by_closest_grasps(drawer().handle, hand, context)]
+            if action == "close":
+                return [_move_and_close(drawer().root.name.name, hand, context, w)]
+            if action == "pick":
+                return [T.MoveAndPickUpAction.from_graspable_by_closest_grasps(graspable=thing(), arm=hand, context=context)]
+            if action == "place":
+                x, y, z = [float(v) for v in target[:3]]
+                yaw = place_yaw
+                if place_yaw == "as_held":
+                    B, R = w.get_body_by_name(o).global_pose.to_np(), rob.root.global_pose.to_np()
+                    xa = B[:3, 0] if abs(B[2, 0]) < 0.9 else B[:3, 1]
+                    yaw = (math.atan2(xa[1], xa[0]) - (0 if abs(B[2, 0]) < 0.9 else math.pi / 2)
+                           - math.atan2(R[1, 0], R[0, 0]) + math.atan2(y - R[1, 3], x - R[0, 3]))
+                goal = (Pose.from_xyz_rpy(x=x, y=y, z=z, yaw=float(yaw), reference_frame=w.root) if yaw is not None
+                        else Pose(position=Point3(x, y, z, reference_frame=w.root), reference_frame=w.root))
+                return [T.a(T.MoveAndPlaceAction)(
+                    carry=T.a(T.CarryAction)(navigate=T.a(T.NavigateAction)(target_location=T.variable(
+                        Pose, domain=T.ReachabilityLocation(target_pose=goal, arm=hand, context=context)))),
+                    face_and_look_at=T.a(T.FaceAndLookAtAction)(face_at=T.a(T.FaceAtAction)(target=goal),
+                                                                look_at=T.a(T.LookAtAction)(target=goal)),
+                    place=T.a(T.PlaceAction)(object_designator=thing(), target_location=goal,
+                                             **({} if place_above is None else {"retreat_distance": float(place_above)})))]
+            raise ValueError(f"no action {action} (park, open, close, pick, place; or nodes=)")
+
+        before = set(self.held(name))
+        out = _garmi_run(w, rob, make, self.objects(), collision_avoidance, stride, drive_base)
+        out.pop("objects", None)
+        after = set(self.held(name))
+        self.put_down |= before - after
+        self.put_down -= after
+        # the base's planar joints' targets: where the lobby's base is with them at 0 (from its pose and their
+        # positions at the last sync), CRAM's base pose of each step in their frame (its yaw unwrapped)
+        x0, y0, yaw_now, q = self.base_frame.get(name, (0.0, 0.0, 0.0, {k: 0.0 for k, _ in GARMI_BASE}))
+        yaw0 = yaw_now - q["base_yaw"]
+        c, s = math.cos(yaw0), math.sin(yaw0)
+        p0 = (x0 - (c * q["base_x"] - s * q["base_y"]), y0 - (s * q["base_x"] + c * q["base_y"]))
+        qyaw, extra = q["base_yaw"], []
+        for bx, by, byaw in out["base"]:
+            dx, dy = bx - p0[0], by - p0[1]
+            d = byaw - yaw0 - qyaw
+            qyaw += math.atan2(math.sin(d), math.cos(d))
+            extra.append([round(c * dx + s * dy, 5), round(-s * dx + c * dy, 5), round(qyaw, 5)])
+        out["ctrl"] = [row + e for row, e in zip(out["ctrl"], extra)]
+        out["actuators"] = out["actuators"] + [a for a, _ in GARMI_BASE]
+        out["joints"] = out["joints"] + [[a, k] for a, k in GARMI_BASE]
+        out.update(lobby_play=True, robot=name, grippers=list(GARMI_GRIPPERS), base_actuators=[a for a, _ in GARMI_BASE],
+                   held=sorted(after), action=action or "nodes", obj=obj)
+        return out
+
+
+def WorldSpecification_from_mjcf(path):
+    from semantic_digital_twin.specifications.worlds import WorldSpecification
+    return WorldSpecification.from_mjcf(path).create_world()
+
+
+def _quat_yaw(q):
+    w, x, y, z = [float(v) for v in q]
+    return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+
+
+MIRROR = globals().get("MIRROR") or Mirror()  # (the module run again in the kernel: the mirror kept,
+MIRROR.__class__ = Mirror                       # with this run's methods)
+MIRROR_LIVE = True  # the mirror's world served to the cramera viewer
+
+
+def mirror_sync(snapshot):
+    """mirror.js's call: the lobby's things and state (a JSON string: {things (only when
+    they changed): [{name, model, kind, at}], state: {name: {pose, joints}}, playing: [the
+    robots playing a plan]}) taken into CRAM's world. Returns Reply {ok, ms, things (the
+    roles), live, live_error, notes, rebuilt, added}."""
+    import json
+    t0 = time.time()
+    try:
+        snap = json.loads(snapshot) if isinstance(snapshot, str) else snapshot
+        world = MIRROR.world
+        out = MIRROR.sync(snap)
+        live = _live_serve(MIRROR.world, MIRROR_LIVE) if MIRROR.world is not world or out["added"] else \
+            {"live": LIVE is not None and LIVE.world is MIRROR.world, "live_error": None}
+        return Reply(ok=True, ms=round(1000 * (time.time() - t0)), things={n: t["role"] for n, t in MIRROR.things.items()},
+                     notes=MIRROR.notes or None, **out, **live)
+    except Exception as e:
+        return _failed(e)
+
+
+def mirror_plan(robot=None, action=None, obj=None, target=None, nodes=None, snapshot=None, **kw):
+    """Mirror.plan (`snapshot`, if given: mirror_sync's, taken first: the lobby's state of
+    this moment). Returns its plan as a Reply (lobby_play: mirror.js plays it), or {ok:
+    False, error}; a plan failing part way: ok False, error, and what it did till then."""
+    t0 = time.time()
+    try:
+        if snapshot is not None:
+            import json
+            MIRROR.sync(json.loads(snapshot) if isinstance(snapshot, str) else snapshot)
+        out = MIRROR.plan(robot, action, obj, target, nodes, **kw)
+        out["secs"] = round(time.time() - t0, 2)
+        return out
+    except Exception as e:
+        return _failed(e)
+
+
+def mirror_info():
+    """What CRAM's world has of the lobby: {things: {name: role}, annotations, drawers
+    (with their handles), held, notes}."""
+    return Reply(ok=True, **MIRROR.info())
+
+
+def mirror_reset():
+    """The mirror's world dropped: mirror.js's next sync builds it anew."""
+    global MIRROR
+    MIRROR = Mirror()
+    return Reply(ok=True)
+
+
+# (for the CRAM console: plan("r5", "pick", "r4"), body("r1/top_drawer"), info())
+plan = mirror_plan
+info = mirror_info
+
+
+def body(name):
+    """CRAM's body of the lobby's `name` ("r4", "r1/top_drawer")."""
+    return MIRROR.body(name)
