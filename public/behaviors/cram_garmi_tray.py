@@ -78,7 +78,7 @@ HANDS = ("left_fr3_hand", "right_fr3_hand")
 GRIPPING = (0.0005, 0.036)   # m: a hand's finger this far out, closed on something (0: closed on nothing, 0.04: open)
 
 plan = {}                    # the lobby's names: "kitchen", "table", "tray", "bowl", "garmi", "g1", "tiago"
-state = {}                   # "held": the objects CRAM's GARMI holds after the last plan, "lay": where each lay at first
+state = {}                   # "held": the objects (the lobby's names) CRAM's GARMI holds after the last plan, "lay": where each lay at first
 
 
 def kitchen(x, y, z=0.0):
@@ -320,7 +320,7 @@ class Held(py_trees.behaviour.Behaviour):
         self.obj = obj
 
     def update(self):
-        held = self.obj in state.get("held", []) and in_hand(self.obj)
+        held = plan[self.obj] in state.get("held", []) and in_hand(self.obj)  # (CRAM's: the lobby's names, "r4")
         self.feedback_message = "yes" if held else "no"
         return Status.SUCCESS if held else Status.FAILURE
 

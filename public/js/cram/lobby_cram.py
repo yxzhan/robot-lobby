@@ -471,12 +471,16 @@ class World:
         self.base_frame = {}  # name: the lobby's base when taken (x, y, yaw, its base joints)
         self.notes = {}       # name: why it is not in CRAM's world
 
+    def cram_name(self, name):
+        """CRAM's body name of the lobby's `name`: an object's its asset's ("r4": "coraplex_bowl"), else _cram_name's."""
+        return self.things.get(str(name), {}).get("cram") or _cram_name(name)
+
     def body(self, name):
-        return self.world.get_body_by_name(_cram_name(name))
+        return self.world.get_body_by_name(self.cram_name(name))
 
     def annotation(self, name, kind=None):
         """The semantic annotation (of type `kind`, if given) whose root body is `name`."""
-        n = _cram_name(name)
+        n = self.cram_name(name)
         for a in self.world.semantic_annotations:
             if getattr(getattr(a, "root", None), "name", None) is not None and a.root.name.name == n \
                     and (kind is None or isinstance(a, kind)):
@@ -546,17 +550,25 @@ class World:
                 from semantic_digital_twin.specifications.worlds import WorldSpecification
                 src = _prefixed_xml(path, here, f"{name}_")
                 ew = WorldSpecification.from_mjcf(_cram_env(src, os.path.join(here, "env"))).create_world()
-                self.world.merge_world_at_pose(ew, _tf(x, y, z, yaw))
+                # (a fixed connection, not merge_world_at_pose's 6-DoF one: cramera takes a body on 6 DoF for an object)
+                from semantic_digital_twin.world_description.connections import FixedConnection
+                with self.world.modify_world():
+                    self.world.merge_world(ew, FixedConnection.create_with_dofs(
+                        world=self.world, parent=self.world.root, child=ew.root, parent_T_connection_expression=_tf(x, y, z, yaw)))
                 t["role"] = "environment"
             elif kind == "object":
                 from semantic_digital_twin.specifications.connections import Connection6DoFSpecification
                 from semantic_digital_twin.specifications.kinematic_structure_entities import BodySpecification
                 mesh = _object_mesh(model, os.path.join(here, f"{name}.stl"))
                 pose = st.get("pose") or [x, y, z, 1, 0, 0, 0]
-                spec = BodySpecification.mesh(name, mesh, parent_T_self=HomogeneousTransformationMatrix(data=_pose_matrix(pose).to_np()))
+                cname = os.path.splitext(os.path.basename(model))[0]  # (its asset's name: what cramera labels it)
+                taken = {u.get("cram") for u in self.things.values()}
+                cname = next(c for c in [cname] + [f"{cname}_{k}" for k in range(2, 1000)] if c not in taken)
+                t["cram"] = cname
+                spec = BodySpecification.mesh(cname, mesh, parent_T_self=HomogeneousTransformationMatrix(data=_pose_matrix(pose).to_np()))
                 cls = _object_kind(model)
                 if cls is not None:
-                    cls.get_annotation_specification(name, spec, parent_connection_specification=Connection6DoFSpecification()
+                    cls.get_annotation_specification(cname, spec, parent_connection_specification=Connection6DoFSpecification()
                                                      ).spawn(self.world, parent=self.world.root)
                 else:
                     spec.connection_specification = Connection6DoFSpecification()
@@ -567,12 +579,14 @@ class World:
                 bx, by, byaw = (p[0], p[1], _quat_yaw(p[3:7])) if p else (x, y, yaw)
                 self.robots[name] = (ROBOTS[model], ROBOTS[model].spawn(self.world, path, bx, by, byaw))
                 t["role"] = "robot"
-            elif kind == "robot":  # (one CRAM does not drive: bodies it keeps clear of)
+            elif kind == "robot":  # (one CRAM does not drive: bodies it keeps clear of, a MinimalRobot)
                 src, gone = _passive_xml(path, here, prefix=f"{name}_", joints=True)
                 pw = MJCFParser.from_file(src).create_world()
                 [root] = list(gone) if gone else [next(b for b in pw.bodies if b is not pw.root).name.name]
                 self.world.merge_world_at_pose(pw, _tf(x, y, z, yaw))
                 self.passive[name] = self.world.get_body_by_name(root)
+                from semantic_digital_twin.robots.minimal_robot import MinimalRobot
+                MinimalRobot.from_branch_in_world(self.passive[name])  # (a robot to cramera, not an object; CRAM plans not for it)
                 t["role"] = "passive"
         except Exception as e:
             self.notes[name] = f"{type(e).__name__}: {e}"[:300]

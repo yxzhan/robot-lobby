@@ -30,8 +30,9 @@ WebSocket.
 3. Plays the plan back: the base and arm targets, waiting at gripper changes until the
    robot is there.
 
-Lobby names reach CRAM as body names: `r4` stays `r4`, and `r1/top_drawer` becomes
-`r1_top_drawer`.
+Trees name things by their lobby names. In CRAM, an object's body is named after its
+asset (`r4` is `coraplex_bowl`; a second one `coraplex_bowl_2`), and that is the label
+cramera shows. An environment's bodies are prefixed: `r1/top_drawer` is `r1_top_drawer`.
 
 ## What CRAM's world has
 
