@@ -1,12 +1,5 @@
 [
  {"name": "Garmi Handover by CRAM", "file": "cram_garmi_tray.py" },
- {"name": "GARMI by CRAM through the mirror (CRAM's world kept as the lobby's)", "file": "cram_mirror_tray.py" },
- {"name": "Panda pick & place by CRAM", "file": "cram_panda_pick.py" },
- {"name": "Panda pick & place by CRAM, in lockstep with the physics", "file": "cram_panda_lockstep.py" },
- {"name": "SO-ARM101 pick & place by CRAM", "file": "cram_so101_pick.py" },
- {"name": "Panda and SO-ARM101 hand over by CRAM", "file": "cram_duo_pick.py" },
- {"name": "SO-ARM101, TIAGo (teleoperated) and Panda stack cubes by CRAM", "file": "cram_duo_stack.py" },
- {"name": "GARMI carries bowl and spoon by CRAM (open loop)", "file": "cram_garmi_transport.py" },
  {"name": "microduck_football", "file": "microduck_football.py" },
  {"name": "g1_transport", "file": "g1_transport.py" },
  {"name": "soarm101 pick&place", "file": "so101_banana.py" },

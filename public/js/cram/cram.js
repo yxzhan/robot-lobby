@@ -9,21 +9,23 @@
 // once the image is built). In it: a kernelspec `cram` (CRAM's venv with ROS
 // sourced; written by a python3 kernel, the image has none), a cram kernel
 // (one already running is reused: its world and imports stay), and
-// lobby_cram.py run in it (CRAM's imports, pick_and_place; ~12 s the first
-// time).
+// lobby_cram.py run in it, then the robot profiles (robots/*.py; ~12 s the
+// first time).
 //
 // restart(): the cram kernel restarted (a fresh process: the worlds and the
 // memory earlier runs left go), then start() again; state().restarts counts
 // the restarts done.
 //
 // run(code): a cell; resolves with {ok, value (the cell's application/json
-// value, else its text/plain), stdout, error}.
+// value, else its text/plain), stdout, error}. load(url): the Python file at
+// `url` run so (a demo's CRAM side, e.g. behaviors/cram_garmi_tray.cram.py).
 
 import { launchBinder } from '../net/serverpanel.js';
 
 const BINDER = { hub: 'https://binder.intel4coro.de', repo: 'gh/yxzhan/cramera/binder', path: '' };
 const KEY = 'mujoco-filament/cram-session';
 const MODULE = new URL('./lobby_cram.py', import.meta.url);
+const ROBOTS = ['garmi.py'].map((f) => new URL(`./robots/${f}`, import.meta.url));  // (robot profiles, run after it)
 const KERNEL = 'cram';
 const KERNELSPEC = `
 import json, os, pathlib
@@ -54,6 +56,11 @@ function parseSession(href) {
   u.pathname = user ? user[0] : u.pathname.replace(/[^/]*$/, '');
   return token ? { base: u.href, token } : null;
 }
+
+const source = (url) => fetch(url).then((r) => {
+  if (!r.ok) throw new Error(`${url}: ${r.status}`);
+  return r.text();
+});
 
 class Kernel {
   constructor(session, id) {
@@ -207,9 +214,19 @@ class Cram {
     this.kernel.onclose = () => { if (this.phase === 'ready') this.status('off', 'the kernel connection closed'); };
 
     this.status('loading', 'CRAM (lobby_cram.py)');
-    const src = await fetch(MODULE).then((r) => { if (!r.ok) throw new Error(`lobby_cram.py: ${r.status}`); return r.text(); });
-    const r = await this.kernel.run(src);
-    if (!r.ok) throw new Error(`lobby_cram.py: ${r.error}`);
+    for (const url of [MODULE, ...ROBOTS]) {
+      const r = await this.kernel.run(await source(url));
+      if (!r.ok) throw new Error(`${url.pathname.split('/').pop()}: ${r.error}`);
+    }
+  }
+
+  // The Python file at `url` run in the kernel: run()'s reply.
+  async load(url) {
+    try {
+      return await this.run(await source(url));
+    } catch (err) {
+      return { ok: false, error: err.message, stdout: '', value: null };
+    }
   }
 
   async run(code) {

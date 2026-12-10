@@ -1,29 +1,14 @@
-// CRAM's world following the lobby, and CRAM's plans played back here.
-//
-// The mirror (mirror): one CRAM world in the cram kernel (lobby_cram.py's
-// mirror_sync), kept while the page lives, that has whatever is spawned here:
-// each environment (its drawers and their handles found), each object (a free
-// body; a semantic annotation by its model: a bowl, a spoon…), the robots CRAM
-// drives (GARMI) and every other robot (one a person teleoperates: CRAM keeps
-// clear of it), where the lobby has them. start() sends the lobby's things
-// and state to it about every PERIOD ms (a cell once the last one's reply is
-// in: none piles up while CRAM plans); what was spawned or removed goes with
-// it once the world has stayed so for SETTLE ms (a tree spawning six things:
-// one change, not six). stop() stops sending; the world stays in the kernel.
-//
-// A replay (play(robot, plan)): a plan of lobby_cram.mirror_plan played back
-// on the robot here: every tick the actuators' targets of the step its time
-// has come to (ramped to), the base's too (its planar joints' targets: the
-// plan has them). The clock stops while the base is BASE_LAG from the plan's
-// pose of the step, before a step where a gripper closes or opens till the
-// base and the arms are ARRIVED (a handle grasped where CRAM grasps it), and
-// after it till the fingers are still (GRIP), at most LAG_WAIT s at a time.
-// While it plays the mirror leaves what CRAM's hand holds as CRAM has it.
+// CRAM's plans for the lobby (lobby.CramPlan in behavior/lobby.py): the
+// lobby's things and state sent with each plan (snapshot: lobby_cram.plan
+// builds CRAM's world from it, or brings the one it has to it), and the plan
+// played back on its robot here (Replay): every tick the actuators' targets
+// of the step its time has come to (ramped to), the base's too. The clock
+// stops while the base is BASE_LAG from the plan's pose of the step, before a
+// step where a gripper closes or opens till the base and the arms are ARRIVED,
+// and after it till the fingers are still (GRIP), at most LAG_WAIT s at a time.
 
 import { every } from '../app/ticker.js';
 
-const PERIOD = 200;          // ms (wall): the lobby's state sent this often at most
-const SETTLE = 1000;         // ms: the things spawned stay so this long before the mirror takes them
 const TICK = 50;             // ms (wall): a replay looks at the simulation this often
 const RAMP = 0.15;           // s (simulated): each step's targets reached over this
 const BASE_LAG = [0.03, 0.05];        // m, rad
@@ -39,9 +24,9 @@ const yawOf = (q) => Math.atan2(2 * (q[0] * q[3] + q[1] * q[2]), 1 - 2 * (q[2] *
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const round = (v, n = 5) => +(+v).toFixed(n);
 
-// What the mirror has of spawned thing `r`: {name, model, kind, at}, its kind
-// "robot" (one with controllers), "object" (its first body on a free joint) or
-// "environment"; at: where it was put [x, y, z, yaw].
+// Spawned thing `r`: {name, model, kind, at}, its kind "robot" (one with
+// controllers), "object" (its first body on a free joint) or "environment";
+// at: where it was put [x, y, z, yaw].
 function thingOf(app, r) {
   const m = app.model, b = r.bodyOffset;
   const free = m.body_jntnum[b] > 0 && m.jnt_type[m.body_jntadr[b]] === 0;
@@ -63,96 +48,12 @@ function stateOf(app, r) {
   return { pose: [...d.xpos.subarray(3 * b, 3 * b + 3), ...d.xquat.subarray(4 * b, 4 * b + 4)].map((v) => round(v)), joints };
 }
 
-class Mirror {
-  constructor() {
-    this.app = null;
-    this.cram = null;
-    this.on = false;
-    this.busy = false;
-    this.sent = '';           // the things the kernel has (their key)
-    this.seen = { key: '', since: 0 };
-    this.playing = new Map(); // robot name -> Replay
-    this.n = 0;
-    this.last = null;         // the kernel's last reply
-    this.error = null;
-    this.t0 = 0;
-  }
-
-  // The lobby's things and state now: lobby_cram.mirror_sync's argument.
-  snapshot(withThings = true) {
-    const app = this.app, list = window.lobby?.robots() ?? [];
-    const out = { state: {}, playing: [...this.playing.keys()] };
-    if (!app?.model || !app.data) return out;
-    if (withThings) out.things = list.map((r) => thingOf(app, r));
-    for (const r of list) out.state[r.prefix.slice(0, -1)] = stateOf(app, r);
-    return out;
-  }
-
-  // The things now, once they have stayed so SETTLE ms (else the ones sent last).
-  settled(now) {
-    const list = window.lobby?.robots() ?? [];
-    const key = list.map((r) => `${r.prefix}${r.visual.rel}`).join('|');
-    if (key !== this.seen.key) this.seen = { key, since: now };
-    return now - this.seen.since >= SETTLE ? key : null;
-  }
-
-  start(app, cram) {
-    this.app = app;
-    this.cram = cram;
-    if (this.on) return;
-    this.on = true;
-    this.t0 = performance.now();
-    this.n = 0;
-    this.stopTimer = every(PERIOD, () => this.tick());
-  }
-
-  stop() {
-    this.on = false;
-    this.stopTimer?.();
-    this.stopTimer = null;
-  }
-
-  tick() {
-    if (!this.on || this.busy || !this.app?.model) return;
-    const key = this.settled(performance.now());
-    const things = key !== null && key !== this.sent;
-    if (key === null && !this.sent) return;  // (nothing taken yet: wait till it settles)
-    const snap = this.snapshot(things);
-    this.busy = true;
-    this.cram.run(`mirror_sync(${JSON.stringify(JSON.stringify(snap))})`).then((r) => {
-      const v = r.value && typeof r.value === 'object' ? r.value : null;
-      if (r.ok && v?.ok) {
-        if (things) this.sent = key;
-        else if (Object.keys(v.things ?? {}).length !== Object.keys(snap.state).length) this.sent = '';  // (a kernel
-        // restarted, its mirror gone: the things sent again)
-        this.n += 1;
-        this.last = v;
-        this.error = null;
-      } else {
-        this.error = (v?.error ?? r.error ?? 'no reply').toString().slice(0, 500);
-        if (things) this.sent = '';  // (taken again)
-      }
-    }, (err) => { this.error = err.message; }).finally(() => { this.busy = false; });
-  }
-
-  state() {
-    const secs = (performance.now() - this.t0) / 1000;
-    return {
-      on: this.on, syncs: this.n, rate: this.on ? round(this.n / Math.max(secs, 1e-6), 1) : 0,
-      things: this.last?.things ?? null, live: this.last?.live ?? null, ms: this.last?.ms ?? null,
-      notes: this.last?.notes ?? null, error: this.error, playing: [...this.playing.keys()],
-    };
-  }
-
-  // Plays `plan` (lobby_cram.mirror_plan's reply) on robot `r`: a Replay, running.
-  play(r, plan) {
-    const name = r.prefix.slice(0, -1);
-    this.playing.get(name)?.stop();
-    const rep = new Replay(this.app, r, plan, () => { if (this.playing.get(name) === rep) this.playing.delete(name); });
-    this.playing.set(name, rep);
-    rep.run();
-    return rep;
-  }
+// The lobby's things and state now: lobby_cram.plan's snapshot.
+export function snapshot(app) {
+  const list = window.lobby?.robots() ?? [], state = {};
+  if (!app?.model || !app.data) return { things: [], state };
+  for (const r of list) state[r.prefix.slice(0, -1)] = stateOf(app, r);
+  return { things: list.map((r) => thingOf(app, r)), state };
 }
 
 export class Replay {
@@ -272,5 +173,3 @@ export class Replay {
     }
   }
 }
-
-export const mirror = new Mirror();

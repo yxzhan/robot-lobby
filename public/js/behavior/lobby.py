@@ -69,17 +69,15 @@ open, 1 closed); chain: a name, an index, or None for a robot with one.
 Joints directly: set_actuators(robot, {actuator: target}, ramp=0) (the IK
 off; ramp: reached linearly over that many s).
 CRAM (a kernel in a cramera Binder session, public/js/cram/): Cram(restart=False,
-on_ready=None) (the link ready: RUNNING while the session starts; restart: its kernel restarted first), CramRun(name, code,
-on_result=None) (a cell; its value in .result), cram_call(function, *args,
-**kwargs) (such a cell's code), cram_run(code) / cram_result(id) (a cell
-without a behaviour: None until it is done), cram_state(), cram_live_url() (the
-session's cramera viewer following CRAM's world live).
-The mirror: cram_mirror(on=True) (CRAM's one world kept as the lobby's: whatever is
-spawned, where it is), cram_mirror_state(), CramMirror(name) (started, waits till it
-has the things), CramPlan(name, robot, action, obj=None, target=None, play=True,
-**kwargs) (CRAM plans in it for a robot it drives, from the lobby's state then, and
-the plan is played here: 'park', 'open' / 'close' 'r1/<drawer body>', 'pick' 'r4',
-'place' 'r4' at [x, y, z]).
+on_ready=None, load=()) (the link ready: RUNNING while the session starts; restart:
+its kernel restarted first; load: files of the site run in it, a demo's CRAM side),
+CramPlan(name, robot, make, *args, **kwargs) (CRAM plans for `robot` from the
+lobby's state then: the function `make` of the kernel gives the plan; played
+here), CramRun(name, code, on_result=None) (a cell; its value in .result),
+cram_call(function, *args, **kwargs) (such a cell's code), cram_run(code) /
+cram_result(id) (a cell without a behaviour: None until it is done),
+cram_state(), cram_live_url() (the session's cramera viewer following CRAM's
+world live).
 Removing and resetting ask the user first in a tree the Agent runs (while
 its "Ask before removing or resetting" is on); declined, the tree fails.
 """
@@ -109,7 +107,7 @@ __all__ = ['GoTo', 'Move', 'Approach', 'Follow', 'Stop', 'Wait', 'robots', 'pose
            'body', 'upright', 'set_goal', 'stop', 'use_skill', 'reset_world', 'reset', 'Spawn', 'place', 'set_policy', 'policy',
            'active_skill', 'place_body', 'spawn', 'models', 'remove', 'clear_world', 'pause', 'physics',
            'set_controller', 'controllers', 'inspect', 'ik_chains', 'ik_target', 'set_ik_target', 'set_gripper',
-           'set_actuators', 'cram_state', 'cram_live_url', 'cram_call', 'cram_run', 'cram_result', 'Cram', 'CramRun']
+           'set_actuators', 'cram_state', 'cram_live_url', 'cram_call', 'cram_run', 'cram_result', 'Cram', 'CramRun', 'CramPlan']
 
 _STATUS = {'running': Status.RUNNING, 'success': Status.SUCCESS, 'failure': Status.FAILURE}
 
@@ -484,8 +482,8 @@ def cram_state():
 
 def cram_live_url():
   """The address of the session's cramera viewer following CRAM's world live
-  (lobby_cram's start, scene_start and garmi_start serve it), or None while
-  there is no session."""
+  (lobby_cram serves the world it plans in), or None while there is no
+  session."""
   url = (cram_state().get('url') or '').rstrip('/')
   return f"{url}/cramera/?live={quote('http://127.0.0.1:8765', safe='')}" if url else None
 
@@ -512,7 +510,7 @@ def _live_note(value, name):
 
 def cram_call(function, *args, **kwargs):
   """A cell calling `function` (a name in the CRAM kernel, e.g. lobby_cram.py's
-  'pick_and_place') with these arguments (numbers, strings, lists, dicts…)."""
+  'plan') with these arguments (numbers, strings, lists, dicts…)."""
   parts = [repr(a) for a in args] + [f'{k}={v!r}' for k, v in kwargs.items()]
   return f'{function}({", ".join(parts)})'
 
@@ -530,42 +528,24 @@ def cram_result(job):
   return None if out is None or out is jsnull else json.loads(out)
 
 
-def cram_step(robot, setup, body):
-  """Runs the action lobby_cram.step_start set up (`setup`: its reply) in
-  lockstep with the physics (cram/lockstep.js): CRAM's controller ticks, its
-  command is `robot`'s actuators' targets, the physics runs one control
-  period (held there till the next command: slower than real time), `body`
-  (the object CRAM follows) is read back, the next tick. Returns its id, for
-  cram_step_state and cram_step_stop. Local physics only."""
-  return lobby_js.cram_step(str(robot), json.dumps(setup), str(body))
-
-
-def cram_step_state(job):
-  """cram_step's `job`: {phase ('running', 'done': CRAM's plan over, 'failed':
-  the loop broke off (error), 'stopped'), ticks, sim (s simulated), wall (s),
-  failure (why CRAM's plan failed; None: it succeeded), error}."""
-  return json.loads(lobby_js.cram_step_state(job))
-
-
-def cram_step_stop(job):
-  """Stops cram_step's `job` (the physics let on)."""
-  lobby_js.cram_step_stop(job)
-
-
 class Cram(py_trees.behaviour.Behaviour):
   """Sees that the CRAM link is ready: RUNNING while it starts (a new Binder
   session: about a minute; loading CRAM in its kernel: some 12 s), FAILURE
   if it cannot. restart: the CRAM kernel restarted first (a fresh process:
   the worlds earlier runs built, and the memory they hold, go; CRAM loaded
-  again). on_ready(state), if given, is called once it is ready (cram_state();
-  its return value False: FAILURE)."""
+  again). load: files of the site run in the kernel then, in turn (a demo's
+  CRAM side, e.g. 'behaviors/cram_garmi_tray.cram.py'). on_ready(state), if
+  given, is called once it is ready (cram_state(); its return value False:
+  FAILURE)."""
 
-  def __init__(self, name='CRAM', restart=False, on_ready=None):
+  def __init__(self, name='CRAM', restart=False, on_ready=None, load=()):
     super().__init__(name)
     self.restart, self.on_ready = restart, on_ready
+    self.load = [load] if isinstance(load, str) else list(load)
 
   def initialise(self):
     self.restarts = cram_state().get('restarts', 0) if self.restart else None  # (done before this one's)
+    self.loading, self.job = list(self.load), None
     lobby_js.cram_start(bool(self.restart))
 
   def update(self):
@@ -574,6 +554,20 @@ class Cram(py_trees.behaviour.Behaviour):
       self.feedback_message = s['message'] or 'restarting the CRAM kernel'
       return Status.RUNNING
     if s['phase'] == 'ready':
+      if self.job is not None:
+        r = cram_result(self.job)
+        if r is None:
+          return Status.RUNNING
+        if not r.get('ok'):
+          self.feedback_message = f"{self.loading[0]}: {r.get('error')}"[:300]
+          print(f'{self.name}: {self.feedback_message}')
+          return Status.FAILURE
+        self.loading.pop(0)
+        self.job = None
+      if self.loading:
+        self.job = lobby_js.cram_load(self.loading[0])
+        self.feedback_message = f'loading {self.loading[0]}'
+        return Status.RUNNING
       self.feedback_message = s['url'] or ''
       if self.on_ready is not None and self.on_ready(s) is False:
         return Status.FAILURE
@@ -622,80 +616,36 @@ class CramRun(py_trees.behaviour.Behaviour):
     return Status.SUCCESS if ok else Status.FAILURE
 
 
-# ---- the mirror (public/js/cram/mirror.js): CRAM's world following the lobby's ----
-
-def cram_mirror(on=True):
-  """CRAM's world kept as the lobby's (on) or no longer (off: the world stays in the
-  kernel): whatever is spawned (environments, objects, robots: those CRAM drives,
-  GARMI, and every other, as it keeps clear of), where it is, its joints, some 5
-  times a second; a change of what is spawned once it has stayed so for 1 s. The CRAM
-  link started if it is not. In the CRAM kernel: lobby_cram's MIRROR, mirror_plan,
-  mirror_info."""
-  lobby_js.cram_start(False)
-  lobby_js.cram_mirror(bool(on))
-
-
-def cram_mirror_state():
-  """{on, syncs, rate (a second), things ({name: role}: environment, object, garmi,
-  passive, none), live, ms, notes, error, playing}."""
-  return json.loads(lobby_js.cram_mirror_state())
-
-
-class CramMirror(py_trees.behaviour.Behaviour):
-  """Starts the mirror (cram_mirror) and waits till CRAM's world has the things
-  spawned here (each of `names` if given, else all): SUCCESS then; FAILURE if
-  the mirror reports an error for `fail_after` s."""
-
-  def __init__(self, name='CRAM mirror', names=None, fail_after=120.0):
-    super().__init__(name)
-    self.names, self.fail_after = names, fail_after
-
-  def initialise(self):
-    cram_mirror(True)
-    self.t0 = _clock.monotonic()
-
-  def update(self):
-    s = cram_mirror_state()
-    things = s.get('things') or {}
-    want = list(self.names) if self.names else [r['name'] for r in robots()]
-    missing = [n for n in want if n not in things]
-    if not missing and s.get('syncs', 0) > 0:
-      notes = s.get('notes') or {}
-      self.feedback_message = ', '.join(f'{n} {r}' for n, r in things.items()) + (f'; not in it: {notes}' if notes else '')
-      return Status.SUCCESS
-    if s.get('error') and _clock.monotonic() - self.t0 > self.fail_after:
-      self.feedback_message = s['error'][:200]
-      return Status.FAILURE
-    self.feedback_message = s.get('error') or (f'waiting for {", ".join(missing)}' if missing else 'syncing')
-    return Status.RUNNING
-
+# ---- plans (public/js/cram/play.js) ----
 
 def cram_snapshot():
-  """The lobby's things and state now, as lobby_cram.mirror_sync takes them (JSON)."""
+  """The lobby's things and state now, as lobby_cram.plan takes them (JSON)."""
   return str(lobby_js.cram_snapshot())
 
 
 class CramPlan(py_trees.behaviour.Behaviour):
-  """CRAM plans for `robot` (a robot CRAM drives, e.g. GARMI's 'r5') in the mirror,
-  from the lobby's state of this moment (lobby_cram.mirror_plan: `action` 'park',
-  'open' / 'close' a drawer `obj` ('r1/<its body>'), 'pick' `obj` ('r4'), 'place'
-  the held `obj` at `target` [x, y, z] or a function returning it; more keyword
-  arguments: mirror_plan's, e.g. place_above=0.2, place_yaw='as_held'), then
-  plays it here (play=False: only planned): RUNNING meanwhile; SUCCESS once it
-  has played, FAILURE if CRAM finds no plan (what it did till a plan failed part
-  way is played, then FAILURE). .result: the plan (held: what the robot holds
-  after, in CRAM's world)."""
+  """CRAM plans for `robot` (one CRAM drives, e.g. GARMI's 'r5') from the
+  lobby's state of this moment (lobby_cram.plan): the function `make` of the
+  CRAM kernel (e.g. of a demo's .cram.py) gives the plan, called with `args`
+  and `kwargs` (one that is a function here: called as it starts, its value
+  sent), then it is played here (play=False: only planned). RUNNING
+  meanwhile; SUCCESS once it has played, FAILURE if CRAM finds no plan (what
+  it did till a plan failed part way is played, then FAILURE). .result: the
+  plan (held: what the robot holds after, in CRAM's world); on_result(result),
+  if given, is called with it."""
 
-  def __init__(self, name, robot, action, obj=None, target=None, play=True, **kwargs):
+  def __init__(self, name, robot, make, *args, play=True, on_result=None, **kwargs):
     super().__init__(name)
-    self.robot, self.action, self.obj, self.target, self.play, self.kwargs = robot, action, obj, target, play, kwargs
+    self.robot, self.make, self.args, self.kwargs = robot, make, args, kwargs
+    self.play, self.on_result = play, on_result
     self.result, self.replay = None, None
 
   def initialise(self):
-    target = self.target() if callable(self.target) else self.target
-    code = cram_call('mirror_plan', self.robot, self.action, obj=self.obj, target=target and [float(v) for v in target],
-                     snapshot=cram_snapshot(), **self.kwargs)
-    self.job, self.result, self.replay, self.t0 = cram_run(code), None, None, _clock.monotonic()
+    val = lambda v: v() if callable(v) else v
+    robot = val(self.robot)
+    code = cram_call('plan', cram_snapshot(), robot, self.make, [val(a) for a in self.args],
+                     {k: val(v) for k, v in self.kwargs.items()})
+    self.job, self.result, self.replay, self.t0, self.robot_now = cram_run(code), None, None, _clock.monotonic(), robot
 
   def update(self):
     if self.replay is None:
@@ -712,9 +662,11 @@ class CramPlan(py_trees.behaviour.Behaviour):
       self.result = v
       print(f"{self.name}: planned in {secs:.1f} s, {len(v['ctrl'])} steps of {v['dt']} s"
             + ('' if v.get('ok') else f" (failed part way: {v.get('error')})"))
+      if self.on_result is not None:
+        self.on_result(v)
       if not self.play:
         return Status.SUCCESS if v.get('ok') else Status.FAILURE
-      self.replay = lobby_js.cram_play(str(self.robot), json.dumps(v))
+      self.replay = lobby_js.cram_play(str(self.robot_now), json.dumps(v))
     s = json.loads(lobby_js.cram_play_state(self.replay))
     self.feedback_message = s.get('message') or s['phase']
     if s['phase'] == 'running':

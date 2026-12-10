@@ -8,8 +8,7 @@
 
 import { FAILURE, IDLE, POLL_MS, RUNNING, SUCCESS, context, due, leaf } from './bt.js';
 import { every } from '../app/ticker.js';
-import { Lockstep } from '../cram/lockstep.js';
-import { mirror } from '../cram/mirror.js';
+import { snapshot, Replay } from '../cram/play.js';
 
 const VENDOR = new URL('../../vendor/pyodide/', import.meta.url);
 const WHEEL = 'py_trees-2.6.0-py2.py3-none-any.whl';
@@ -216,19 +215,6 @@ export function loadPython(onProgress) {
           .then((r) => cramJobs.out.set(id, r), (err) => cramJobs.out.set(id, { ok: false, error: err.message }));
         return id;
       },
-      // One CRAM action in lockstep with the physics (cram/lockstep.js):
-      // cram_step(robot, setup (lobby_cram.step_start's reply, JSON), body)
-      // -> an id; cram_step_state(id) -> JSON {phase, ticks, sim, wall,
-      // failure, error}; cram_step_stop(id).
-      cram_step: (name, setup, body) => {
-        const r = robotOf(name) ?? fail(`no robot ${name}`), id = ++cramJobs.n;
-        const step = new Lockstep(world.app, cramState ?? fail('no CRAM link'), r, JSON.parse(String(setup)), String(body));
-        cramSteps.set(id, step);
-        step.run();
-        return id;
-      },
-      cram_step_state: (id) => JSON.stringify((cramSteps.get(id) ?? fail(`no CRAM step ${id}`)).state()),
-      cram_step_stop: (id) => { cramSteps.get(id)?.stop(); cramSteps.delete(id); },
       cram_result: (id) => {
         const r = cramJobs.out.get(id);
         if (r === undefined) fail(`no CRAM run ${id}`);
@@ -236,27 +222,24 @@ export function loadPython(onProgress) {
         cramJobs.out.delete(id);
         return JSON.stringify(r);
       },
-      // The mirror (cram/mirror.js): CRAM's world following the lobby's.
-      // cram_mirror(on); cram_mirror_state() -> JSON; cram_snapshot() -> JSON
-      // (the lobby's things and state now, as lobby_cram.mirror_sync takes them);
-      // cram_play(robot, plan JSON) -> an id, cram_play_state(id) -> JSON
-      // {phase (running, done, failed, stopped), step, steps, message, error},
-      // cram_play_stop(id).
-      cram_mirror: (on) => {
-        if (!on) { mirror.stop(); return; }
-        if (!world) fail('no world');
-        cramLink().then((c) => mirror.start(world.app, c)).catch((err) => { mirror.error = err.message; });
+      // cram_load(path): a file of the site (e.g. behaviors/x.cram.py) run in the CRAM
+      // kernel, a job as cram_run's. Plans (cram/play.js): cram_snapshot() -> JSON
+      // (the lobby's things and state now, lobby_cram.plan's snapshot);
+      // cram_play(robot, plan JSON) -> an id, cram_play_state(id) -> JSON {phase
+      // (running, done, failed, stopped), step, steps, message, error}, cram_play_stop(id).
+      cram_load: (path) => {
+        const id = ++cramJobs.n;
+        cramJobs.out.set(id, null);
+        cramLink().then((c) => c.load(new URL(String(path), new URL('../../', import.meta.url))))
+          .then((r) => cramJobs.out.set(id, r), (err) => cramJobs.out.set(id, { ok: false, error: err.message }));
+        return id;
       },
-      cram_mirror_state: () => JSON.stringify(mirror.state()),
-      cram_snapshot: () => {
-        if (!world) fail('no world');
-        mirror.app ??= world.app;
-        return JSON.stringify(mirror.snapshot(true));
-      },
+      cram_snapshot: () => JSON.stringify(snapshot(world?.app ?? fail('no world'))),
       cram_play: (name, plan) => {
         const r = robotOf(name) ?? fail(`no robot ${name}`), id = ++cramJobs.n;
-        mirror.app = world.app;
-        cramPlays.set(id, mirror.play(r, JSON.parse(String(plan))));
+        const rep = new Replay(world.app, r, JSON.parse(String(plan)));
+        cramPlays.set(id, rep);
+        rep.run();
         return id;
       },
       cram_play_state: (id) => JSON.stringify((cramPlays.get(id) ?? fail(`no CRAM replay ${id}`)).state()),
@@ -282,7 +265,6 @@ const fail = (msg) => { throw new Error(msg); };
 let cramState = null;
 const cramLink = () => import('../cram/cram.js').then((m) => (cramState = m.cram));
 const cramJobs = { n: 0, out: new Map() };
-const cramSteps = new Map();  // cram_step's: id -> Lockstep
 const cramPlays = new Map();  // cram_play's: id -> Replay
 // Asks the user first when the tree's starter wants that (the Agent's trees);
 // declined: an error, the tree fails.
