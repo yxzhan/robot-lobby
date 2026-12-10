@@ -73,7 +73,8 @@ on_ready=None, load=()) (the link ready: RUNNING while the session starts; resta
 its kernel restarted first; load: files of the site run in it, a demo's CRAM side),
 CramPlan(name, robot, make, *args, **kwargs) (CRAM plans for `robot` from the
 lobby's state then: the function `make` of the kernel gives the plan; played
-here), CramRun(name, code, on_result=None) (a cell; its value in .result),
+here), CramSync(name, period=0.2) (CRAM's world kept as the lobby's, for the
+cramera viewer; always RUNNING), CramRun(name, code, on_result=None) (a cell; its value in .result),
 cram_call(function, *args, **kwargs) (such a cell's code), cram_run(code) /
 cram_result(id) (a cell without a behaviour: None until it is done),
 cram_state(), cram_live_url() (the session's cramera viewer following CRAM's
@@ -107,7 +108,7 @@ __all__ = ['GoTo', 'Move', 'Approach', 'Follow', 'Stop', 'Wait', 'robots', 'pose
            'body', 'upright', 'set_goal', 'stop', 'use_skill', 'reset_world', 'reset', 'Spawn', 'place', 'set_policy', 'policy',
            'active_skill', 'place_body', 'spawn', 'models', 'remove', 'clear_world', 'pause', 'physics',
            'set_controller', 'controllers', 'inspect', 'ik_chains', 'ik_target', 'set_ik_target', 'set_gripper',
-           'set_actuators', 'cram_state', 'cram_live_url', 'cram_call', 'cram_run', 'cram_result', 'Cram', 'CramRun', 'CramPlan']
+           'set_actuators', 'cram_state', 'cram_live_url', 'cram_call', 'cram_run', 'cram_result', 'Cram', 'CramRun', 'CramPlan', 'CramSync']
 
 _STATUS = {'running': Status.RUNNING, 'success': Status.SUCCESS, 'failure': Status.FAILURE}
 
@@ -623,6 +624,9 @@ def cram_snapshot():
   return str(lobby_js.cram_snapshot())
 
 
+_planning = set()  # the CramPlans' cells running (CramSync waits)
+
+
 class CramPlan(py_trees.behaviour.Behaviour):
   """CRAM plans for `robot` (one CRAM drives, e.g. GARMI's 'r5') from the
   lobby's state of this moment (lobby_cram.plan): the function `make` of the
@@ -646,6 +650,7 @@ class CramPlan(py_trees.behaviour.Behaviour):
     code = cram_call('plan', cram_snapshot(), robot, self.make, [val(a) for a in self.args],
                      {k: val(v) for k, v in self.kwargs.items()})
     self.job, self.result, self.replay, self.t0, self.robot_now = cram_run(code), None, None, _clock.monotonic(), robot
+    _planning.add(self.job)
 
   def update(self):
     if self.replay is None:
@@ -654,6 +659,7 @@ class CramPlan(py_trees.behaviour.Behaviour):
       if r is None:
         self.feedback_message = f'CRAM plans ({secs:.0f} s)'
         return Status.RUNNING
+      _planning.discard(self.job)
       v = r.get('value') if isinstance(r.get('value'), dict) else {}
       if not (r.get('ok') and v.get('ctrl')):
         self.feedback_message = f'CRAM, after {secs:.0f} s: ' + str(v.get('error') or r.get('error')).strip()[:300]
@@ -679,9 +685,45 @@ class CramPlan(py_trees.behaviour.Behaviour):
     return Status.SUCCESS if self.result.get('ok') else Status.FAILURE
 
   def terminate(self, new_status):
+    _planning.discard(getattr(self, 'job', None))
     if self.replay not in (None, -1) and new_status == Status.INVALID:
       lobby_js.cram_play_stop(self.replay)
       self.replay = None
+
+
+class CramSync(py_trees.behaviour.Behaviour):
+  """CRAM's world kept as the lobby's (lobby_cram.sync), for the cramera viewer
+  following it: a snapshot sent every `period` s (wall) at most, once the last
+  one's reply is in, none while a CramPlan plans. Always RUNNING (run it in a
+  Parallel beside the steps)."""
+
+  def __init__(self, name='CRAM sync', period=0.2):
+    super().__init__(name)
+    self.period = period
+
+  def initialise(self):
+    self.job, self.t, self.n, self.t0, self.ms = None, 0.0, 0, _clock.monotonic(), None
+
+  def update(self):
+    now = _clock.monotonic()
+    if self.job is not None:
+      r = cram_result(self.job)
+      if r is None:
+        return Status.RUNNING
+      self.job = None
+      v = r.get('value') if isinstance(r.get('value'), dict) else {}
+      if r.get('ok') and v.get('ok'):
+        self.n, self.ms = self.n + 1, v.get('ms')
+      else:
+        self.feedback_message = 'failed: ' + str(v.get('error') or r.get('error'))[:200]
+    if _planning or now - self.t < self.period:
+      return Status.RUNNING
+    self.job, self.t = cram_run(cram_call('sync', cram_snapshot())), now
+    self.feedback_message = f'{self.n / max(now - self.t0, 1e-6):.1f} a second ({self.ms} ms in CRAM)'
+    return Status.RUNNING
+
+  def terminate(self, new_status):
+    self.job = None
 
 
 def set_policy(robot, policy_id):

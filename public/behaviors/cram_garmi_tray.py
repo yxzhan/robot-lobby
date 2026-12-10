@@ -72,6 +72,8 @@ PLACE_ABOVE = 0.2            # m: the place's pre-place, GARMI's TCP this far ov
 ON_TRAY = (0.09, 0.15, 0.03)  # m: the bowl on the tray, its middle this near the tray's (along its x, its y) and its bottom
                              # this near the tray's floor
 CHECK_WAIT = 3.0             # s (simulated): the tree waits this long after each check (its log seen)
+LIVE_SYNC = 0.2              # s (wall): CRAM's world taken to the lobby's state this often at most (lobby.CramSync: the
+                             # cramera viewer following the lobby); None: only as each step is planned
 SAVE_AS = "garmi_tray"       # the live recording saved as this scene and the time (garmi_tray_1203_154210) once GARMI's
                              # last step is done, or one failed for good (garmi_tray_failed_<time>); None: not saved
 HANDS = ("left_fr3_hand", "right_fr3_hand")
@@ -389,5 +391,7 @@ root = py_trees.composites.Sequence("GARMI (CRAM); G1, TIAGo (teleoperated): the
     lobby.Cram(restart=True, on_ready=open_viewer, load="behaviors/cram_garmi_tray.cram.py"),  # (a fresh CRAM kernel)
     Ready("Ready"),
     lobby.Wait(1.0),  # (the bowl and the tray settled)
-    steps,
+    # (the sync goes on after GARMI's steps are done, until the tree is stopped: the Parallel stays RUNNING)
+    py_trees.composites.Parallel("GARMI's steps, CRAM world sync", policy=py_trees.common.ParallelPolicy.SuccessOnAll(synchronise=True),
+                                 children=[steps, lobby.CramSync("CRAM world sync", LIVE_SYNC)]) if LIVE_SYNC else steps,
 ])

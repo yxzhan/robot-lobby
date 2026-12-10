@@ -772,6 +772,17 @@ def plan(snapshot, robot, make, args=(), kwargs=None, collision_avoidance=True, 
         return _failed(e)
 
 
+def sync(snapshot):
+    """CRAM's world brought to the lobby's `snapshot` (as plan's), nothing planned: the
+    cramera viewer following the lobby (lobby.CramSync). Returns Reply {ok, ms}."""
+    t0 = time.time()
+    try:
+        WORLD.take(json.loads(snapshot) if isinstance(snapshot, str) else snapshot)
+        return Reply(ok=True, ms=round(1000 * (time.time() - t0)))
+    except Exception as e:
+        return _failed(e)
+
+
 def info():
     """What CRAM's world has of the lobby: {things: {name: role}, annotations, drawers, held, notes}."""
     return Reply(ok=True, **WORLD.info())
