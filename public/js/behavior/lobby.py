@@ -719,6 +719,10 @@ class CramSync(py_trees.behaviour.Behaviour):
         self.n, self.ms = self.n + 1, v.get('ms')
       else:
         self.feedback_message = 'failed: ' + str(v.get('error') or r.get('error'))[:200]
+        err = (str(v.get('error') or r.get('error')), v.get('where'))
+        if err != getattr(self, 'last_error', None):  # (each new error once: the sync goes on every period)
+          self.last_error = err
+          print(f'{self.name} failed: {err[0]}' + (f'\n{err[1]}' if err[1] else ''))
     if _planning or now - self.t < self.period:
       return Status.RUNNING
     self.job, self.t = cram_run(cram_call('sync', cram_snapshot())), now

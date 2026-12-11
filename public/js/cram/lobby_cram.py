@@ -652,6 +652,7 @@ class World:
         """The lobby's `state` in CRAM's world: the joints, the robots' bases, the
         objects (one a hand holds stays in it while the lobby has it HELD_KEEP near; one
         CRAM put down stays where it is while the lobby has it PUT_TOL near)."""
+        from semantic_digital_twin.world_description.connections import Connection6DoF
         w = self.world
         for n, t in self.things.items():
             st = state.get(n)
@@ -691,7 +692,12 @@ class World:
             near = np.linalg.norm(M[:3, 3] - body.global_pose.to_np()[:3, 3])
             if near < (HELD_KEEP if self.holder(body) is not None else PUT_TOL):
                 continue
-            if body.parent_connection.parent is not w.root:
+            c = body.parent_connection
+            if not isinstance(c, Connection6DoF):  # (CRAM's pick and place fix it: to a hand, to the world)
+                with w.modify_world():
+                    w.remove_connection(c)
+                    w.add_connection(Connection6DoF.create_with_dofs(world=w, parent=w.root, child=body))
+            elif c.parent is not w.root:
                 w.move_branch(body, w.root)
             with w.modify_world():
                 body.parent_connection.origin = HomogeneousTransformationMatrix(data=M, reference_frame=w.root)
