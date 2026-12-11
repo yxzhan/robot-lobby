@@ -433,19 +433,29 @@ def _live_extensions(world):
 
 @dataclass
 class Robot:
-    """A robot CRAM drives (a profile, robots/*.py): spawn(world, path, x, y, yaw) puts
-    CRAM's robot of the lobby's model `path` into `world` with its base there (returns
-    its semantic annotation); ctrl: the lobby's actuators, each the target of one CRAM
+    """A robot CRAM drives (a profile, robots/*.py): cls, CRAM's own robot class
+    ("module.Class", read from its URDF: its links and joints named as the lobby's
+    model's); ctrl: the lobby's actuators, each the target of one CRAM
     connection times a scale {actuator: [connection, scale]}; grippers: those of them
     that open and close a hand; base: a planar base's actuators (x, y, yaw), each moving
     its joint of that name (the plan's base poses become their targets); skip(joint):
     a lobby's joint not taken into CRAM's world (its fingers: CRAM's are what it
     commands)."""
-    spawn: Callable
+    cls: str
     ctrl: dict
     grippers: tuple = ()
     base: tuple = ()
     skip: Callable = lambda joint: False
+
+
+def _spawn_robot(prof, world, x, y, yaw):
+    """CRAM's robot of `prof` (its URDF) in `world`, its base at x, y, yaw; its annotation."""
+    import importlib
+    from semantic_digital_twin.specifications.robots import RobotSpecification
+    module, name = prof.cls.rsplit(".", 1)
+    return RobotSpecification(semantic_annotation_type=getattr(importlib.import_module(module), name),
+                              odom_T_robot_start=_tf(x, y, 0, yaw), drive_translation_velocity_limits=0.1,
+                              drive_rotation_velocity_limits=0.1).spawn(world)
 
 
 ROBOTS = globals().get("ROBOTS") or {}  # the lobby's model path: Robot (robots/*.py add theirs)
@@ -577,7 +587,7 @@ class World:
             elif kind == "robot" and model in ROBOTS and not any(p is ROBOTS[model] for p, _ in self.robots.values()):
                 p = st.get("pose")
                 bx, by, byaw = (p[0], p[1], _quat_yaw(p[3:7])) if p else (x, y, yaw)
-                self.robots[name] = (ROBOTS[model], ROBOTS[model].spawn(self.world, path, bx, by, byaw))
+                self.robots[name] = (ROBOTS[model], _spawn_robot(ROBOTS[model], self.world, bx, by, byaw))
                 t["role"] = "robot"
             elif kind == "robot":  # (one CRAM does not drive: bodies it keeps clear of, a MinimalRobot)
                 src, gone = _passive_xml(path, here, prefix=f"{name}_", joints=True)

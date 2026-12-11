@@ -52,9 +52,11 @@ The world is served to the session's cramera viewer (`lobby.cram_live_url()`).
 ## A new robot
 
 Add `public/js/cram/robots/<robot>.py`, which registers
-`ROBOTS[<model path>] = Robot(spawn, ctrl, grippers, base, skip)`, and list the file in
-`cram.js`'s `ROBOTS`. `garmi.py` is the example.
+`ROBOTS[<model path>] = Robot(cls, ctrl, grippers, base, skip)`, and list the file in
+`cram.js`'s `ROBOTS`. `cls` is CRAM's own robot class (read from its URDF, whose link and
+joint names the lobby's model must share). See `pr2.py`, `garmi.py`.
 
 ## Example
 
-`public/behaviors/cram_garmi_tray.py` with `cram_garmi_tray.cram.py`.
+`public/behaviors/cram_garmi_tray.py` with `cram_garmi_tray.cram.py` (`ROBOT = "pr2"`: the PR2
+instead of GARMI).

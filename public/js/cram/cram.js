@@ -25,7 +25,7 @@ import { launchBinder } from '../net/serverpanel.js';
 const BINDER = { hub: 'https://binder.intel4coro.de', repo: 'gh/yxzhan/cramera/binder', path: '' };
 const KEY = 'mujoco-filament/cram-session';
 const MODULE = new URL('./lobby_cram.py', import.meta.url);
-const ROBOTS = ['garmi.py'].map((f) => new URL(`./robots/${f}`, import.meta.url));  // (robot profiles, run after it)
+const ROBOTS = ['garmi.py', 'pr2.py'].map((f) => new URL(`./robots/${f}`, import.meta.url));  // (robot profiles, run after it)
 const KERNEL = 'cram';
 const KERNELSPEC = `
 import json, os, pathlib

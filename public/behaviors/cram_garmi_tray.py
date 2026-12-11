@@ -4,7 +4,7 @@
 # table's other side stands AICOR's TIAGo, teleoperated (in VR) too. The person, as the
 # G1, lifts the tray off the table and carries it to the kitchen, beside GARMI; GARMI,
 # by CRAM, opens the drawer, takes the bowl out, puts it on the tray the G1 holds and
-# shuts the drawer.
+# shuts the drawer. (ROBOT = "pr2": the PR2 does it in GARMI's place.)
 #
 # Each of GARMI's steps is a lobby.CramPlan: CRAM's world brought to the lobby's state of
 # that moment (whatever is spawned: the G1 and TIAGo too, kept clear of), the plan made
@@ -25,6 +25,7 @@ TRAY = "mjcf_assets/objects/custom/wooden_tray/wooden_tray.xml"  # (32 x 44 cm, 
                              # its long sides at -x, +x: CRAM's robots come at an object from its -x side)
 BOWL = "mjcf_assets/objects/aicor/coraplex_bowl/coraplex_bowl.xml"  # (14 cm across, 6.7 cm high, its origin its bottom)
 GARMI = "mjcf_assets/robots/aicor/garmi_planar/garmi_planar.xml"  # (its base on planar joints: no wheel slip; two FR3 arms)
+PR2 = "mjcf_assets/robots/aicor/pr2/pr2.xml"  # (IAI's PR2, its base planar)
 G1 = "unitree_g1_with_hands"  # (menagerie's, Dex3 hands)
 TIAGO = "mjcf_assets/robots/aicor/tiago/tiago.xml"  # (AICOR's TIAGo, its base planar; teleoperated in VR)
 TOP = 0.725                  # the white table's top (m)
@@ -57,8 +58,7 @@ TRIES = 5                    # an opening, and a pick (parked first), at most th
 TRAVEL = 0.345               # m: the drawer's travel
 CLOSED = 0.03                # m: the drawer out no more than this: shut (CRAM's CloseAction pushes it to 1 cm out)
 OPENED = 0.7                 # the drawer out this share of its travel: open
-HELD = 0.25                  # m: an object this close to a hand's body (the wrist's flange, 10 cm behind its TCP) is in it,
-LIFTED = 0.05                # m: and this much over where it lay at first (checked once the arms are parked after the pick:
+LIFTED = 0.05                # m: an object in a hand (ROBOTS' held near it) and this much over where it lay at first (checked once the arms are parked after the pick:
                              # CRAM's pick lifts it only some 3 cm, the bowl hanging tilted from its rim, its middle less)
 WAIT_FOR_G1 = True          # False: no waiting for the G1 to bring the tray: GARMI drives to it where it lies (on the
                              # white table, some 4 m off) and puts the bowl on it there (to try the place alone)
@@ -74,12 +74,20 @@ ON_TRAY = (0.09, 0.15, 0.03)  # m: the bowl on the tray, its middle this near th
 CHECK_WAIT = 3.0             # s (simulated): the tree waits this long after each check (its log seen)
 LIVE_SYNC = 0.2              # s (wall): CRAM's world taken to the lobby's state this often at most (lobby.CramSync: the
                              # cramera viewer following the lobby); None: only as each step is planned
-SAVE_AS = "garmi_tray"       # the live recording saved as this scene and the time (garmi_tray_1203_154210) once GARMI's
-                             # last step is done, or one failed for good (garmi_tray_failed_<time>); None: not saved
-HANDS = ("left_fr3_hand", "right_fr3_hand")
-GRIPPING = (0.0005, 0.036)   # m: a hand's finger this far out, closed on something (0: closed on nothing, 0.04: open)
+ROBOT = "pr2"               # the robot CRAM drives: "garmi" or "pr2" (where GARMI stands: GARMI_AT)
+# each: its model, its hands' bodies {hand: its finger's joint}, how far a finger is out closed on something (GARMI's:
+# m, 0 closed on nothing, 0.04 open; the PR2's: rad, 0.548 open), an object this near a hand's body held
+ROBOTS = {
+    "garmi": dict(model=GARMI, hands={"left_fr3_hand": "left_fr3_finger_joint1", "right_fr3_hand": "right_fr3_finger_joint1"},
+                  gripping=(0.0005, 0.036), held=0.25),
+    "pr2": dict(model=PR2, hands={"r_gripper_palm_link": "r_gripper_l_finger_joint", "l_gripper_palm_link": "l_gripper_l_finger_joint"},
+                gripping=(0.005, 0.5), held=0.35),  # (its palm 18 cm behind its tool frame)
+}
 
-plan = {}                    # the lobby's names: "kitchen", "table", "tray", "bowl", "garmi", "g1", "tiago"
+SAVE_AS = f"{ROBOT}_handover"       # the live recording saved as this scene and the time (garmi_tray_1203_154210) once GARMI's
+                             # last step is done, or one failed for good (garmi_tray_failed_<time>); None: not saved
+
+plan = {}                    # the lobby's names: "kitchen", "table", "tray", "bowl", "robot" (ROBOT), "g1", "tiago"
 state = {}                   # "held": the objects (the lobby's names) CRAM's GARMI holds after the last plan, "lay": where each lay at first
 
 
@@ -96,7 +104,7 @@ def things():
             (TABLE, *TABLE_AT, 0.0),
             (TRAY, *TRAY_AT, TOP),
             (BOWL, bx, by, KITCHEN[2], DRAWER_FLOOR + 0.002),
-            (GARMI, *GARMI_AT, 0.0),
+            (ROBOTS[ROBOT]["model"], *GARMI_AT, 0.0),
             *[(model, *at, 0.0) for _, model, at in TELEOP]]
 
 
@@ -113,17 +121,17 @@ def joints(of, bodies=None):
 def hand_off(name):
     """How far the object `name` is from GARMI's nearer hand (m)."""
     p = obj_pose(name)[:3]
-    return min(math.dist(p, [b["x"], b["y"], b["z"]]) for b in (lobby.body(f"{plan['garmi']}/{h}") for h in HANDS) if b)
+    return min(math.dist(p, [b["x"], b["y"], b["z"]]) for b in (lobby.body(f"{plan['robot']}/{h}") for h in ROBOTS[ROBOT]["hands"]) if b)
 
 
 def in_hand(name):
-    """Whether the object `name` is in a hand here: a hand HELD of it closed on something
-    (its finger GRIPPING out), however high (CRAM's pick lifts it only some 3 cm)."""
-    p, q = obj_pose(name)[:3], joints("garmi")
-    for h in HANDS:
-        b = lobby.body(f"{plan['garmi']}/{h}")
-        f = q.get(h.replace("_hand", "_finger_joint1"), 0.0)
-        if b and math.dist(p, [b["x"], b["y"], b["z"]]) <= HELD and GRIPPING[0] < f < GRIPPING[1]:
+    """Whether the object `name` is in a hand here: a hand `held` of it closed on something
+    (its finger `gripping` out), however high (CRAM's pick lifts it only some 3 cm)."""
+    p, q, R = obj_pose(name)[:3], joints("robot"), ROBOTS[ROBOT]
+    for h, fj in R["hands"].items():
+        b = lobby.body(f"{plan['robot']}/{h}")
+        f = q.get(fj, 0.0)
+        if b and math.dist(p, [b["x"], b["y"], b["z"]]) <= R["held"] and R["gripping"][0] < f < R["gripping"][1]:
             return True
     return False
 
@@ -152,14 +160,14 @@ def planned(v):
 
 def step(name, make, *args, **kwargs):
     """A step: CRAM plans it from the lobby's state now (`make`: cram_garmi_tray.cram.py's), the lobby plays it back."""
-    return lobby.CramPlan(name, lambda: plan["garmi"], make, *args, on_result=planned, **kwargs)
+    return lobby.CramPlan(name, lambda: plan["robot"], make, *args, on_result=planned, **kwargs)
 
 
 def save(failed=False):
     """The live recording saved (lobby_cram.save) as SAVE_AS and the time; a failed save only its message."""
     def cell():
         at = _clock.strftime('%m%d_%H%M%S')
-        return lobby.cram_call("save", f"{SAVE_AS}_{'failed_' if failed else ''}{at}", task=f"handover_{at}", robot="garmi")
+        return lobby.cram_call("save", f"{SAVE_AS}_{'failed_' if failed else ''}{at}", task=f"handover_{at}", robot=ROBOT)
 
     def saved(r):
         v = r.get("value") or {}
@@ -182,14 +190,14 @@ class Ready(py_trees.behaviour.Behaviour):
     CRAM's) and its base controller off (CRAM's plans set its base's joints' targets). The teleoperated robots' (G1, TIAGo) controllers are left as they are (the people's, in VR)."""
 
     def update(self):
-        plan.update(zip(("kitchen", "table", "tray", "bowl", "garmi", *(t[0] for t in TELEOP)), spawn.names))
+        plan.update(zip(("kitchen", "table", "tray", "bowl", "robot", *(t[0] for t in TELEOP)), spawn.names))
         ph = lobby.physics()
         want = dict(noslip_iterations=NOSLIP, cone=CONE, timestep=TIMESTEP, **({"stateHz": SYNC} if lobby.networked() else {}))
         if any(ph.get(k) != v if isinstance(v, str) else abs((ph.get(k) or 0) - v) > 1e-9 for k, v in want.items()):
             lobby.physics(**want)
             self.feedback_message = "physics…"
             return Status.RUNNING  # (a new timestep rebuilds the world: looked at again next tick)
-        g = plan["garmi"]
+        g = plan["robot"]
         c = lobby.controllers(g) or {}
         todo = [(k, on) for k, on in (("ik", False), ("base", False)) if bool(c.get(k)) != on]
         for k, on in todo:
@@ -204,7 +212,7 @@ class Ready(py_trees.behaviour.Behaviour):
 
 class Check(py_trees.behaviour.Behaviour):
     """A pick's outcome in the lobby, once the arms are parked after it: `obj` in a hand
-    (HELD of it, LIFTED over where it lay at first), and the drawer how far out. FAILURE
+    (ROBOTS' held of it, LIFTED over where it lay at first), and the drawer how far out. FAILURE
     else. Its outcome held CHECK_WAIT s (simulated) before it is given (its log seen)."""
 
     def __init__(self, name, obj):
@@ -264,7 +272,7 @@ class WaitForTray(py_trees.behaviour.Behaviour):
         self.last, self.since = None, None
 
     def update(self):
-        now, t, g = lobby.time(), obj_pose("tray"), lobby.pose(plan["garmi"])
+        now, t, g = lobby.time(), obj_pose("tray"), lobby.pose(plan["robot"])
         tb = lobby.pose(plan["table"])
         off_table = t[2] > TOP + 0.03 or max(abs(t[0] - tb["x"]), abs(t[1] - tb["y"])) > 0.45
         d = math.hypot(t[0] - g["x"], t[1] - g["y"])
