@@ -636,11 +636,13 @@ class CramPlan(py_trees.behaviour.Behaviour):
   meanwhile; SUCCESS once it has played, FAILURE if CRAM finds no plan (what
   it did till a plan failed part way is played, then FAILURE). .result: the
   plan (held: what the robot holds after, in CRAM's world); on_result(result),
-  if given, is called with it."""
+  if given, is called with it. held: the objects (the lobby's names; or a function
+  giving them) the robot holds in the lobby: CRAM's holds them too
+  (lobby_cram.plan's held)."""
 
-  def __init__(self, name, robot, make, *args, play=True, on_result=None, **kwargs):
+  def __init__(self, name, robot, make, *args, play=True, on_result=None, held=None, **kwargs):
     super().__init__(name)
-    self.robot, self.make, self.args, self.kwargs = robot, make, args, kwargs
+    self.robot, self.make, self.args, self.kwargs, self.held = robot, make, args, kwargs, held
     self.play, self.on_result = play, on_result
     self.result, self.replay = None, None
 
@@ -648,7 +650,7 @@ class CramPlan(py_trees.behaviour.Behaviour):
     val = lambda v: v() if callable(v) else v
     robot = val(self.robot)
     code = cram_call('plan', cram_snapshot(), robot, self.make, [val(a) for a in self.args],
-                     {k: val(v) for k, v in self.kwargs.items()})
+                     {k: val(v) for k, v in self.kwargs.items()}, held=list(val(self.held) or []))
     self.job, self.result, self.replay, self.t0, self.robot_now = cram_run(code), None, None, _clock.monotonic(), robot
     _planning.add(self.job)
 
@@ -694,7 +696,8 @@ class CramPlan(py_trees.behaviour.Behaviour):
 class CramSync(py_trees.behaviour.Behaviour):
   """CRAM's world kept as the lobby's (lobby_cram.sync), for the cramera viewer
   following it: a snapshot sent every `period` s (wall) at most, once the last
-  one's reply is in, none while a CramPlan plans. Always RUNNING (run it in a
+  one's reply is in, none while a CramPlan plans (it goes on as the plan plays: held
+  objects CRAM loses meanwhile its next plan's held gives back). Always RUNNING (run it in a
   Parallel beside the steps)."""
 
   def __init__(self, name='CRAM sync', period=0.2):

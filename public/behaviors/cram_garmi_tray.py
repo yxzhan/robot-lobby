@@ -87,7 +87,7 @@ SAVE_AS = f"{ROBOT}_handover"       # the live recording saved as this scene and
                              # last step is done, or one failed for good (garmi_tray_failed_<time>); None: not saved
 
 plan = {}                    # the lobby's names: "kitchen", "table", "tray", "bowl", "robot" (ROBOT), "g1", "tiago"
-state = {}                   # "held": the objects (the lobby's names) CRAM's GARMI holds after the last plan, "lay": where each lay at first
+state = {}                   # "lay": where each lay at first
 
 
 def kitchen(x, y, z=0.0):
@@ -153,20 +153,17 @@ def drawer():
     return f"{plan['kitchen']}/{DRAWER_BODY}"
 
 
-def planned(v):
-    state["held"] = v.get("held") or []
-
-
 def step(name, make, *args, **kwargs):
     """A step: CRAM plans it from the lobby's state now (`make`: cram_garmi_tray.cram.py's), the lobby plays it back."""
-    return lobby.CramPlan(name, lambda: plan["robot"], make, *args, on_result=planned, **kwargs)
+    return lobby.CramPlan(name, lambda: plan["robot"], make, *args,
+                          held=lambda: [plan[o] for o in ("bowl",) if in_hand(o)], **kwargs)
 
 
 def save(failed=False):
     """The live recording saved (lobby_cram.save) as SAVE_AS and the time; a failed save only its message."""
     def cell():
         at = _clock.strftime('%m%d_%H%M%S')
-        return lobby.cram_call("save", f"{SAVE_AS}_{'failed_' if failed else ''}{at}", task=f"handover_{at}", robot=ROBOT)
+        return lobby.cram_call("save", f"{SAVE_AS}_{'failed_' if failed else ''}{at}", task=f"handover_{'failed_' if failed else ''}{at}", robot=ROBOT)
 
     def saved(r):
         v = r.get("value") or {}
@@ -291,9 +288,9 @@ class WaitForTray(py_trees.behaviour.Behaviour):
 
 
 class OnTray(py_trees.behaviour.Behaviour):
-    """A place's outcome in the lobby, once the arms are parked after it: the bowl out of
-    GARMI's hands, on the tray (its middle ON_TRAY of the tray's, along its x and its y;
-    its bottom on the tray's floor). FAILURE else. Its outcome held CHECK_WAIT s."""
+    """A place's outcome in the lobby, once the arms are parked after it: the bowl on the
+    tray (its middle ON_TRAY of the tray's, along its x and its y; its bottom on the
+    tray's floor: not hanging from a hand parked). FAILURE else. Its outcome held CHECK_WAIT s."""
 
     def initialise(self):
         self.outcome = self.t = None
@@ -311,27 +308,26 @@ class OnTray(py_trees.behaviour.Behaviour):
         c, s_ = math.cos(yaw), math.sin(yaw)
         ax, ay = c * (b[0] - x) + s_ * (b[1] - y), -s_ * (b[0] - x) + c * (b[1] - y)
         up = b[2] - BOWL_ORIGIN - floor
-        held = in_hand("bowl")
-        ok = not held and abs(ax) <= ON_TRAY[0] and abs(ay) <= ON_TRAY[1] and abs(up) <= ON_TRAY[2]
+        ok = abs(ax) <= ON_TRAY[0] and abs(ay) <= ON_TRAY[1] and abs(up) <= ON_TRAY[2]
         self.feedback_message = (f"the bowl {ax * 100:+.0f}, {ay * 100:+.0f} cm from the tray's middle, its bottom "
-                                 f"{up * 100:+.1f} cm over its floor" + (", still in the hand" if held else ""))
+                                 f"{up * 100:+.1f} cm over its floor")
         print(f"{self.name}: {'ok' if ok else 'failed'}: {self.feedback_message}")
         return Status.SUCCESS if ok else Status.FAILURE
 
 
 class Held(py_trees.behaviour.Behaviour):
-    """Whether `obj` is picked up already, in CRAM's world (its GARMI holds it after the
-    last plan) and here (in_hand): SUCCESS so (not picked again, from the hand: a pick
-    whose park after it failed), else FAILURE."""
+    """Whether `obj` is picked up already, by the lobby (in_hand; CRAM's hand made to hold
+    it too as each step is planned: step's held): SUCCESS so (not picked again, from
+    the hand: a pick whose park after it failed), else FAILURE."""
 
     def __init__(self, obj):
         super().__init__(f"{obj} held already?")
         self.obj = obj
 
     def update(self):
-        cram, here = plan[self.obj] in state.get("held", []), in_hand(self.obj)  # (CRAM's: the lobby's names, "r4")
-        held = cram and here
-        self.feedback_message = "yes" if held else f"no (CRAM's hand: {'yes' if cram else 'no'}, the lobby's: {'yes' if here else 'no'})"
+        held = in_hand(self.obj)  # (the lobby's say: a step's plan has CRAM's hand hold it too, step's held)
+        self.feedback_message = "yes" if held else "no"
+        print(f"{self.name} {self.feedback_message}")  # (kept in the log: the tree moves on at once)
         return Status.SUCCESS if held else Status.FAILURE
 
 

@@ -41,10 +41,11 @@ from cramph.statechart import Statechart
 ASSETS = os.environ.get("LOBBY_ASSETS", "/shared/mjcf_assets/")  # (the lobby's library; elsewhere: LOBBY_ASSETS)
 
 
-def _shared_cramera(home=os.path.expanduser("~/.cramera"), shared="/shared/.cramera"):
-    """~/.cramera (cramera's scenes, recordings) a link to `shared` on the hub's shared
-    volume, what it held merged into it (a file there already: left, no link)."""
-    if not os.path.isdir(os.path.dirname(shared)) or os.path.islink(home):
+def _shared(home, shared):
+    """The directory `home` a link to `shared` on the hub's shared volume (/shared), what it
+    held merged into it (a file there already: left, no link)."""
+    home = os.path.expanduser(home)
+    if not os.path.isdir("/shared") or os.path.islink(home):
         return
     os.makedirs(shared, exist_ok=True)
 
@@ -61,12 +62,16 @@ def _shared_cramera(home=os.path.expanduser("~/.cramera"), shared="/shared/.cram
     if os.path.isdir(home):
         merge(home, shared)
         if os.path.exists(home):
-            print(f"~/.cramera not linked to {shared}: files in both")
+            print(f"{home} not linked to {shared}: files in both")
             return
+    os.makedirs(os.path.dirname(home), exist_ok=True)
     os.symlink(shared, home)
 
 
-_shared_cramera()
+_shared("~/.cramera", "/shared/.cramera")  # (cramera's scenes, recordings)
+# (CRAM's convex decompositions of meshes for its collision checks, by the mesh's hash: the
+# first plan's most time, a minute for the kitchen and GARMI, made once for every session)
+_shared("~/.cache/semantic_digital_twin/convex_decompositions", "/shared/.cache/semantic_digital_twin/convex_decompositions")
 
 
 # SDT's MJCF parser has no capsules: read as cylinders of the same radius and half length.
@@ -519,6 +524,25 @@ class World:
     def held(self, robot=None):
         return [n for n in self.objects() if (h := self.holder(self.body(n))) is not None and (robot is None or h == robot)]
 
+    def hold(self, robot, names):
+        """The objects `names` (the lobby's names: in the lobby's robot `robot`'s hand there)
+        held by CRAM's too: each its hand has not, attached where it is to its nearest tool
+        frame (as CRAM's pick attaches it)."""
+        from semantic_digital_twin.robots.robot_parts import EndEffector
+        from semantic_digital_twin.world_description.connections import FixedConnection
+        w = self.world
+        tools = [e.tool_frame for e in w.get_semantic_annotations_by_type(EndEffector) if self.holder(e.tool_frame) == robot]
+        for n in names:
+            if n not in self.objects() or not tools or self.holder(self.body(n)) == robot:
+                continue
+            body = self.body(n)
+            at = body.global_pose.to_np()[:3, 3]
+            tool = min(tools, key=lambda t: np.linalg.norm(t.global_pose.to_np()[:3, 3] - at))
+            T = w.compute_forward_kinematics(tool, body)
+            with w.modify_world():
+                w.remove_connection(body.parent_connection)
+                w.add_connection(FixedConnection(parent=tool, child=body, parent_T_connection_expression=T))
+
     def info(self):
         from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer
         return {"things": {n: t["role"] for n, t in self.things.items()},
@@ -765,19 +789,21 @@ def _run(robot_name, make, collision_avoidance=True, drive_base=True):
     return out
 
 
-def plan(snapshot, robot, make, args=(), kwargs=None, collision_avoidance=True, drive_base=True):
+def plan(snapshot, robot, make, args=(), kwargs=None, collision_avoidance=True, drive_base=True, held=()):
     """CRAM's world brought to the lobby's `snapshot` (JSON, play.js's), then the plan
     `make(p, *args, **kwargs)` gives (`make`: a function's name in this kernel; p: a Plan)
     for the lobby's `robot` (one CRAM drives) run in its kinematic simulation. Returns
     Reply {ok, robot, actuators, joints, dt, ctrl (the actuators' targets every dt s),
     base ([x, y, yaw] every dt), grippers, base_actuators, held (what the robot holds
     after), secs}; a plan failing part way: ok False, error, and what it did till then;
-    else {ok False, error}."""
+    else {ok False, error}. held: objects the lobby's robot holds (World.hold: CRAM's
+    holds them too, whatever CRAM made of them)."""
     t0 = time.time()
     try:
         WORLD.take(json.loads(snapshot) if isinstance(snapshot, str) else snapshot)
         if robot not in WORLD.robots:
             raise KeyError(f"{robot}: not a robot CRAM drives here ({sorted(WORLD.robots) or 'none'}; notes: {WORLD.notes})")
+        WORLD.hold(robot, held or ())
         fn = globals()[make] if isinstance(make, str) else make
         out = _run(robot, lambda context: fn(Plan(WORLD.world, WORLD.robots[robot][1], context, WORLD), *args, **(kwargs or {})),
                    collision_avoidance, drive_base)
