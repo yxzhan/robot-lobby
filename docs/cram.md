@@ -54,7 +54,8 @@ The world is served to the session's cramera viewer (`lobby.cram_live_url()`).
 Add `public/js/cram/robots/<robot>.py`, which registers
 `ROBOTS[<model path>] = Robot(cls, ctrl, grippers, base, skip)`, and list the file in
 `cram.js`'s `ROBOTS`. `cls` is CRAM's own robot class (read from its URDF, whose link and
-joint names the lobby's model must share). See `pr2.py`, `garmi.py`.
+joint names the lobby's model must share; `pr2.py`), or a function of the lobby's model
+giving a class read from it (`garmi.py`: CRAM's Garmi from the lobby's MJCF, its TCP there).
 
 ## Example
 

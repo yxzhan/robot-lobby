@@ -35,7 +35,6 @@ KITCHEN = (0.0, 0.0, 0.0)    # the kitchen: x, y, yaw (its front, the drawers' f
 # (m over the floor), what is inside it (across x: +-15.7 cm; along y, shut: 28.6 to 74.6 cm), its handle
 DRAWER = "l_kitchen_appliances_b4_top_drawer_joint"
 DRAWER_X, DRAWER_FLOOR = 1.1, 0.6961
-HANDLE = (1.1, 0.2475, 0.7735)
 # the bowl in the drawer (kitchen frame, the drawer shut): at its front, so with the drawer out (34.5 cm) all of
 # it is clear of the worktop's front (y 0.2475) and can be lifted out (the worktop over the drawer 5.5 cm above
 # the bowl's rim)
@@ -74,7 +73,7 @@ ON_TRAY = (0.09, 0.15, 0.03)  # m: the bowl on the tray, its middle this near th
 CHECK_WAIT = 3.0             # s (simulated): the tree waits this long after each check (its log seen)
 LIVE_SYNC = 0.2              # s (wall): CRAM's world taken to the lobby's state this often at most (lobby.CramSync: the
                              # cramera viewer following the lobby); None: only as each step is planned
-ROBOT = "pr2"               # the robot CRAM drives: "garmi" or "pr2" (where GARMI stands: GARMI_AT)
+ROBOT = "garmi"               # the robot CRAM drives: "garmi" or "pr2" (where GARMI stands: GARMI_AT)
 # each: its model, its hands' bodies {hand: its finger's joint}, how far a finger is out closed on something (GARMI's:
 # m, 0 closed on nothing, 0.04 open; the PR2's: rad, 0.548 open), an object this near a hand's body held
 ROBOTS = {
@@ -330,8 +329,9 @@ class Held(py_trees.behaviour.Behaviour):
         self.obj = obj
 
     def update(self):
-        held = plan[self.obj] in state.get("held", []) and in_hand(self.obj)  # (CRAM's: the lobby's names, "r4")
-        self.feedback_message = "yes" if held else "no"
+        cram, here = plan[self.obj] in state.get("held", []), in_hand(self.obj)  # (CRAM's: the lobby's names, "r4")
+        held = cram and here
+        self.feedback_message = "yes" if held else f"no (CRAM's hand: {'yes' if cram else 'no'}, the lobby's: {'yes' if here else 'no'})"
         return Status.SUCCESS if held else Status.FAILURE
 
 
