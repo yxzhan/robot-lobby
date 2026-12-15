@@ -9,7 +9,7 @@ dependencies:
   - nodejs=22
   - pip
   - pip:
-      - mujoco==4.0.0
+      - mujoco==4.1.0
       - numpy
       - aiohttp
       - onnxruntime
