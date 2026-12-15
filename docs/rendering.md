@@ -151,11 +151,11 @@ transforms (see [Memory](spawning.md#memory-physics-only-world-render-data-per-r
 Filament.js can only load precompiled `.filamat` files, and they must match the
 runtime version exactly. npm's `filament` stopped at 1.53.4, so
 `scripts/vendor.mjs` takes Filament.js from a GitHub release's web build
-instead (`filament-v1.80.0-web.tgz`, checked against its hash; to move to
+instead (`filament-v1.82.0-web.tgz`, checked against its hash; to move to
 another version change FILAMENT there and recompile every material).
 Sources are in `materials/`; to rebuild, use `matc` from the
 same Filament release
-(`https://github.com/google/filament/releases/download/v1.80.0/filament-v1.80.0-linux.tgz`):
+(`https://github.com/google/filament/releases/download/v1.82.0/filament-v1.82.0-linux.tgz`):
 
 ```sh
 matc -a opengl -p mobile -o public/materials/lit.filamat     materials/lit.mat

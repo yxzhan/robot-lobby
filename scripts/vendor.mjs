@@ -32,8 +32,8 @@ console.log('vendored', Object.keys(copies).length, 'files into public/vendor');
 // materials (public/materials/*.filamat) must be compiled by the matc of the
 // same release (scripts/build_materials.sh).
 const FILAMENT = {
-  url: 'https://github.com/google/filament/releases/download/v1.80.0/filament-v1.80.0-web.tgz',
-  sha256: 'b183a737a23c25294805b1c0aa131b1bc71592d0ab8fbd685c3933eda659f571',
+  url: 'https://github.com/google/filament/releases/download/v1.82.0/filament-v1.82.0-web.tgz',
+  sha256: '2464726b62cdd5093d91e41a663ca84a24d5b218be4a13d3cee1376a25fa8aae',
   to: 'public/vendor/filament',
   stamp: 'public/vendor/filament/.release',
 };
