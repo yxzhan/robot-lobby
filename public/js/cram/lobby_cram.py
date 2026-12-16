@@ -31,7 +31,7 @@ import mujoco
 import numpy as np
 
 from semantic_digital_twin.adapters.mjcf import MJCFParser
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix3Dimensional as HomogeneousTransformationMatrix
 from coraplex.plans.context_extensions import RobotAccess, StatementGrounding
 from coraplex.plans.executors import KinematicallySimulatedPlanExecutor
 from cramph.composites import Sequence
@@ -68,7 +68,14 @@ def _shared(home, shared):
     os.symlink(shared, home)
 
 
-_shared("~/.cramera", "/shared/.cramera")  # (cramera's scenes, recordings)
+# cramera's data (~/.cramera) stays the session's own: its live recording in progress
+# (scenes/__recording__), its key, its ROS logs; a saved recording is copied to the
+# shared scenes (live_save). (An earlier version linked it to /shared/.cramera: undone.)
+CRAMERA_DATA = os.path.expanduser(os.environ.get("CRAMERA_DATA") or "~/.cramera")
+SHARED_SCENES = "/shared/.cramera/scenes"
+if os.path.islink(CRAMERA_DATA):
+    os.unlink(CRAMERA_DATA)
+os.makedirs(CRAMERA_DATA, exist_ok=True)
 # (CRAM's convex decompositions of meshes for its collision checks, by the mesh's hash: the
 # first plan's most time, a minute for the kitchen and GARMI, made once for every session)
 _shared("~/.cache/semantic_digital_twin/convex_decompositions", "/shared/.cache/semantic_digital_twin/convex_decompositions")
@@ -97,18 +104,44 @@ class Reply(dict):
         return dict(self)
 
 
+def _root_cause(e):
+    """The exception `e` wraps, innermost first: CRAM's PartiallyAppliedWorldModificationError
+    wraps what escaped a modification block (its .cause), once for each block it passed
+    through, each repeating the message of the one inside; and how many it passed."""
+    depth, seen = 0, {id(e)}
+    while isinstance(getattr(e, "cause", None), BaseException) and id(e.cause) not in seen:
+        e, depth = e.cause, depth + 1
+        seen.add(id(e))
+    return e, depth
+
+
 def _failed(e):
     import traceback
-    return Reply(ok=False, error=f"{type(e).__name__}: {e}"[:600], where=traceback.format_exc()[-1500:])
+    root, depth = _root_cause(e)
+    wrapped = f" (in {depth} world modification blocks)" if depth else ""
+    if isinstance(root, RecursionError):
+        # the calls that recur: the cycle, by how often each frame is on the stack
+        from collections import Counter
+        # every wrapping level's traceback holds the stretch of the stack between it and
+        # the level inside: together the whole cycle, each of its frames ~once a level
+        frames, level = Counter(), e
+        for _ in range(depth + 1):
+            frames.update(f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in traceback.extract_tb(level.__traceback__))
+            level = getattr(level, "cause", None)
+            if not isinstance(level, BaseException):
+                break
+        wrapped += "; recurring: " + ", ".join(f"{k} ×{n}" for k, n in frames.most_common(14))
+    return Reply(ok=False, error=f"{type(root).__name__}: {root}{wrapped}"[:1800],
+                 where="".join(traceback.format_exception(root))[-1500:])
 
 
 def _tf(x, y, z, yaw):
-    return HomogeneousTransformationMatrix.from_xyz_rpy(float(x), float(y), float(z), 0.0, 0.0, float(yaw))
+    return HomogeneousTransformationMatrix.from_xyz_rpy(x=float(x), y=float(y), z=float(z), roll=0.0, pitch=0.0, yaw=float(yaw))
 
 
 def _pose_matrix(pose):
     x, y, z, w, qx, qy, qz = [float(v) for v in pose]
-    return HomogeneousTransformationMatrix.from_xyz_quaternion(x, y, z, qx, qy, qz, w)
+    return HomogeneousTransformationMatrix.from_xyz_quaternion(pos_x=x, pos_y=y, pos_z=z, quat_x=qx, quat_y=qy, quat_z=qz, quat_w=w)
 
 
 def _xy_yaw(M):
@@ -160,14 +193,27 @@ def _object_mesh(model, out):
         f = m.mesh_face[m.mesh_faceadr[k]:m.mesh_faceadr[k] + m.mesh_facenum[k]]
         R, p = d.geom_xmat[g].reshape(3, 3), d.geom_xpos[g]
         meshes.append(trimesh.Trimesh(((v @ R.T + p) - p0) @ R0, f, process=False))
-    if not meshes:  # (no visual mesh: one made of boxes, e.g. the wooden tray: its colliding boxes)
-        for g in range(m.ngeom):
-            if m.geom_type[g] != mujoco.mjtGeom.mjGEOM_BOX or not (m.geom_contype[g] or m.geom_conaffinity[g]):
-                continue
+    if not meshes:  # (no visual mesh: its primitives, the visual ones, else the colliding (the wooden tray's boxes, a ball's sphere))
+        G = mujoco.mjtGeom
+        prim = [g for g in range(m.ngeom) if int(m.geom_type[g]) in map(int, (G.mjGEOM_BOX, G.mjGEOM_SPHERE, G.mjGEOM_CAPSULE, G.mjGEOM_CYLINDER, G.mjGEOM_ELLIPSOID))]
+        vis = [g for g in prim if not (m.geom_contype[g] or m.geom_conaffinity[g])]
+        for g in vis or prim:
             T = np.eye(4)
             T[:3, :3] = R0.T @ d.geom_xmat[g].reshape(3, 3)
             T[:3, 3] = R0.T @ (d.geom_xpos[g] - p0)
-            meshes.append(trimesh.creation.box(extents=2 * m.geom_size[g], transform=T))
+            sz, t = m.geom_size[g], G(int(m.geom_type[g]))
+            if t == G.mjGEOM_BOX:
+                meshes.append(trimesh.creation.box(extents=2 * sz, transform=T))
+            elif t == G.mjGEOM_SPHERE:
+                meshes.append(trimesh.creation.icosphere(subdivisions=3, radius=sz[0]).apply_transform(T))
+            elif t == G.mjGEOM_CAPSULE:
+                meshes.append(trimesh.creation.capsule(height=2 * sz[1], radius=sz[0]).apply_transform(T))
+            elif t == G.mjGEOM_CYLINDER:
+                meshes.append(trimesh.creation.cylinder(radius=sz[0], height=2 * sz[1], transform=T))
+            else:
+                meshes.append(trimesh.creation.icosphere(subdivisions=3).apply_scale(sz).apply_transform(T))
+    if not meshes:
+        raise ValueError(f"{model}: no mesh, box, sphere, capsule, cylinder or ellipsoid to make CRAM's body of")
     trimesh.util.concatenate(meshes).export(out)
     return out
 
@@ -187,6 +233,30 @@ def _prefix_names(top, prefix, joints=True):
                 e.set(k, prefix + e.get(k))
 
 
+def _absolute_files(top, here, tmp):
+    """The MJCF `top` (its root element; its file in `here`) as a copy in `tmp` reads it:
+    its compiler's directories absolute (here when it has none: textures, meshes beside
+    it), each mesh given inline (vertex=, no file: CRAM's reader takes only files) an
+    .stl of its convex hull (MuJoCo's of it) in `tmp`."""
+    import xml.etree.ElementTree as ET
+    import trimesh
+    cs = list(top.iter("compiler")) or [ET.SubElement(top, "compiler")]
+    for c in cs:
+        for k in ("meshdir", "texturedir", "assetdir"):
+            if c.get(k) is not None:
+                c.set(k, os.path.normpath(os.path.join(here, c.get(k))))
+        if c.get("assetdir") is None:
+            c.set("assetdir", here)
+    os.makedirs(tmp, exist_ok=True)
+    for i, e in enumerate(top.iter("mesh")):
+        if e.get("file") is None and e.get("vertex"):
+            v = np.array([float(x) for x in e.get("vertex").split()]).reshape(-1, 3)
+            f = os.path.abspath(os.path.join(tmp, f"inline_{i}_{e.get('name') or 'mesh'}.stl"))
+            trimesh.Trimesh(v).convex_hull.export(f)
+            del e.attrib["vertex"]
+            e.set("file", f)
+
+
 def _prefixed_xml(path, tmp, prefix):
     """A copy of the MJCF `path` in `tmp`, its bodies' and joints' names `prefix`ed
     (_prefix_names), its compiler's directories made absolute."""
@@ -194,10 +264,15 @@ def _prefixed_xml(path, tmp, prefix):
     tree = ET.parse(path)
     top = tree.getroot()
     here = os.path.dirname(os.path.abspath(path))
-    for c in top.iter("compiler"):
-        for k in ("meshdir", "texturedir", "assetdir"):
-            if c.get(k) is not None:
-                c.set(k, os.path.normpath(os.path.join(here, c.get(k))))
+    _absolute_files(top, here, tmp)
+    wb = top.find("worldbody")
+    loose = [e for e in wb if e.tag == "geom"] if wb is not None else []
+    if loose:  # (geoms on the world body itself, a ramp's, a pitch's field: a body of their own, <prefix>static; CRAM's world root keeps none)
+        static = ET.Element("body", name="static")
+        for e in loose:
+            wb.remove(e)
+            static.append(e)
+        wb.insert(0, static)
     _prefix_names(top, prefix)
     os.makedirs(tmp, exist_ok=True)
     out = os.path.join(tmp, os.path.basename(path))
@@ -221,10 +296,7 @@ def _passive_xml(path, tmp, prefix="", joints=False):
     tree = ET.parse(path)
     top = tree.getroot()
     here = os.path.dirname(os.path.abspath(path))
-    for c in top.iter("compiler"):
-        for k in ("meshdir", "texturedir", "assetdir"):
-            if c.get(k) is not None:
-                c.set(k, os.path.normpath(os.path.join(here, c.get(k))))
+    _absolute_files(top, here, tmp)
     if prefix:
         _prefix_names(top, prefix, joints)
     gone = {}
@@ -265,11 +337,7 @@ def _cram_env(path, tmp):
     mujoco.mj_forward(m, d)
     tree = ET.parse(path)
     top = tree.getroot()
-    base = os.path.dirname(os.path.abspath(path))
-    for c in top.iter("compiler"):
-        for k in ("meshdir", "texturedir", "assetdir"):
-            if c.get(k) is not None:
-                c.set(k, os.path.join(base, c.get(k)))
+    _absolute_files(top, os.path.dirname(os.path.abspath(path)), tmp)
     bodies = {b.get("name"): b for b in top.iter("body")}
     for j in range(m.njnt):
         lo, hi = m.jnt_range[j]
@@ -377,8 +445,10 @@ def live_save(name, task=None, robot=None, environment=None):
     none of the viewer's checks of where a page is). A taken name gets _2, _3, …;
     `name` is cut to the letters, digits, _ and - a bundle's name may have. The world
     goes on being served: a new recording begins with its next change. task, robot,
-    environment: the labels saved with it (None: the recorded ones, no task). Returns
-    Reply {ok, scene, frames} or {ok False, error}."""
+    environment: the labels saved with it (None: the recorded ones, no task). The bundle
+    is then copied to the hub's shared scenes (SHARED_SCENES, if /shared is there; a name
+    taken there too is skipped). Returns Reply {ok, scene, frames, shared (its copy's
+    path, or None), shared_error} or {ok False, error}."""
     import re
     from cramera_bridge.exceptions import SceneNameTaken
     from cramera_protocol.live_messages import RecordingSaveRequest, RecordingState
@@ -393,14 +463,39 @@ def live_save(name, task=None, robot=None, environment=None):
             return Reply(ok=False, error=f"nothing recorded ({status.state.value}, {frames} frames)")
         status = pub.finish_recording()
     base = re.sub(r"[^A-Za-z0-9_-]", "_", str(name))[:58] or "recording"
+    shared = os.path.isdir("/shared")
     for k in range(1, 100):
         scene = base if k == 1 else f"{base}_{k}"
+        if shared and os.path.lexists(os.path.join(SHARED_SCENES, scene)):
+            continue
         try:
             run = pub.save_recording(RecordingSaveRequest(name=scene, task=task, robot=robot, environment=environment))
-            return Reply(ok=True, scene=run.scene, frames=status.frame_count)
         except SceneNameTaken:
             continue
+        copy, error = _share_scene(run.scene) if shared else (None, None)
+        return Reply(ok=True, scene=run.scene, frames=status.frame_count, shared=copy, shared_error=error)
     return Reply(ok=False, error=f"every name {base}, {base}_2 … {base}_99 taken")
+
+
+def _share_scene(scene):
+    """The saved bundle `scene` (CRAMERA_DATA/scenes) copied to SHARED_SCENES: written
+    beside it first, then renamed in (another session's of the same name kept).
+    Returns (its path, None) or (None, the error)."""
+    src, dst = os.path.join(CRAMERA_DATA, "scenes", scene), os.path.join(SHARED_SCENES, scene)
+    tmp = None
+    try:
+        os.makedirs(SHARED_SCENES, exist_ok=True)
+        tmp = tempfile.mkdtemp(prefix=f".{scene}.", dir=SHARED_SCENES)
+        shutil.copytree(src, tmp, dirs_exist_ok=True)
+        if os.path.lexists(dst):
+            raise FileExistsError(f"{dst} exists")
+        os.rename(tmp, dst)
+        return dst, None
+    except Exception as e:
+        if tmp and os.path.isdir(tmp):
+            shutil.rmtree(tmp, ignore_errors=True)
+        print(f"{scene}: not copied to {SHARED_SCENES}: {type(e).__name__}: {e}")
+        return None, f"{type(e).__name__}: {e}"
 
 
 save = live_save
@@ -462,9 +557,10 @@ def _spawn_robot(prof, world, path, x, y, yaw):
         cls = getattr(importlib.import_module(module), name)
     else:
         cls = prof.cls(path)
+    # (the drive's velocity limits are the robot's own now: its mobile base's
+    # drive_velocity_limits, GARMI's 0.1 m/s and 0.1 rad/s)
     return RobotSpecification(semantic_annotation_type=cls,
-                              odom_T_robot_start=_tf(x, y, 0, yaw), drive_translation_velocity_limits=0.1,
-                              drive_rotation_velocity_limits=0.1).spawn(world)
+                              odometry_T_robot_start=_tf(x, y, 0, yaw)).spawn(world=world)
 
 
 ROBOTS = globals().get("ROBOTS") or {}  # the lobby's model path: Robot (robots/*.py add theirs)
@@ -477,6 +573,24 @@ _ORDER = {"environment": 0, "object": 1, "robot": 2}
 
 
 # ---- CRAM's world of the lobby's ----
+
+def _drop_cameras_and_lights(world):
+    """The cameras and lights the MJCF parser keeps on `world`'s bodies
+    (simulator_additional_properties) taken off: each holds its body, and so the world,
+    and copying the world, as CRAM's plans do for each trial, deep-copies them with a
+    memo of their own (Entity.copy_for_world), copying the world again, and again, till
+    Python's recursion limit (a RecursionError in some 67 modification blocks). CRAM's
+    kinematic plans need neither. The world's recorded modifications hold the same bodies,
+    so a copy has none either. Returns how many were taken off."""
+    from semantic_digital_twin.adapters.multi_sim import MultiSimCamera, MultiSimLight
+    dropped = 0
+    for body in world.bodies:
+        props = body.simulator_additional_properties
+        keep = [p for p in props if not isinstance(p, (MultiSimCamera, MultiSimLight))]
+        dropped += len(props) - len(keep)
+        props[:] = keep
+    return dropped
+
 
 class World:
     """CRAM's world as the lobby has it (take: a snapshot of the lobby's)."""
@@ -496,7 +610,7 @@ class World:
         return self.things.get(str(name), {}).get("cram") or _cram_name(name)
 
     def body(self, name):
-        return self.world.get_body_by_name(self.cram_name(name))
+        return self.world.get_body_by_name(name=self.cram_name(name))
 
     def annotation(self, name, kind=None):
         """The semantic annotation (of type `kind`, if given) whose root body is `name`."""
@@ -531,23 +645,23 @@ class World:
         from semantic_digital_twin.robots.robot_parts import EndEffector
         from semantic_digital_twin.world_description.connections import FixedConnection
         w = self.world
-        tools = [e.tool_frame for e in w.get_semantic_annotations_by_type(EndEffector) if self.holder(e.tool_frame) == robot]
+        tools = [e.tool_frame for e in w.get_semantic_annotations_by_type(semantic_annotation_type=EndEffector) if self.holder(e.tool_frame) == robot]
         for n in names:
             if n not in self.objects() or not tools or self.holder(self.body(n)) == robot:
                 continue
             body = self.body(n)
             at = body.global_pose.to_np()[:3, 3]
             tool = min(tools, key=lambda t: np.linalg.norm(t.global_pose.to_np()[:3, 3] - at))
-            T = w.compute_forward_kinematics(tool, body)
+            T = w.compute_forward_kinematics(root=tool, tip=body)
             with w.modify_world():
-                w.remove_connection(body.parent_connection)
-                w.add_connection(FixedConnection(parent=tool, child=body, parent_T_connection_expression=T))
+                w.remove_connection(connection=body.parent_connection)
+                w.add_connection(connection=FixedConnection(parent=tool, child=body, parent_T_connection_expression=T))
 
     def info(self):
         from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer
         return {"things": {n: t["role"] for n, t in self.things.items()},
                 "annotations": {n: t.get("annotation") for n, t in self.things.items() if t["role"] == "object"},
-                "drawers": [d.root.name.name for d in self.world.get_semantic_annotations_by_type(Drawer)] if self.world else [],
+                "drawers": [d.root.name.name for d in self.world.get_semantic_annotations_by_type(semantic_annotation_type=Drawer)] if self.world else [],
                 "held": self.held() if self.world else [], "notes": self.notes}
 
     # -- built from the lobby's things
@@ -563,7 +677,7 @@ class World:
         self.set_state(snap.get("state") or {})
 
     def build(self, snap):
-        self.world = MJCFParser.from_xml_string('<mujoco model="lobby"/>').create_world()
+        self.world = MJCFParser.from_xml_string(xml_string='<mujoco model="lobby"/>').create_world()
         self.things, self.robots, self.passive, self.base_frame, self.notes = {}, {}, {}, {}, {}
         state = snap.get("state") or {}
         things = sorted(snap["things"], key=lambda t: _ORDER.get(t["kind"], 3))
@@ -572,6 +686,7 @@ class World:
         self.annotate()
         for t in [t for t in things if t["kind"] != "environment"]:
             self.add(t, state.get(t["name"]) or {})
+        _drop_cameras_and_lights(self.world)
         _live_serve(self.world)
 
     def add(self, t, st):
@@ -588,11 +703,11 @@ class World:
             if kind == "environment":
                 from semantic_digital_twin.specifications.worlds import WorldSpecification
                 src = _prefixed_xml(path, here, f"{name}_")
-                ew = WorldSpecification.from_mjcf(_cram_env(src, os.path.join(here, "env"))).create_world()
+                ew = WorldSpecification.from_mjcf(file_path=_cram_env(src, os.path.join(here, "env"))).create_world()
                 # (a fixed connection, not merge_world_at_pose's 6-DoF one: cramera takes a body on 6 DoF for an object)
                 from semantic_digital_twin.world_description.connections import FixedConnection
                 with self.world.modify_world():
-                    self.world.merge_world(ew, FixedConnection.create_with_dofs(
+                    self.world.merge_world(other=ew, root_connection=FixedConnection.create_with_dofs(
                         world=self.world, parent=self.world.root, child=ew.root, parent_T_connection_expression=_tf(x, y, z, yaw)))
                 t["role"] = "environment"
             elif kind == "object":
@@ -604,14 +719,14 @@ class World:
                 taken = {u.get("cram") for u in self.things.values()}
                 cname = next(c for c in [cname] + [f"{cname}_{k}" for k in range(2, 1000)] if c not in taken)
                 t["cram"] = cname
-                spec = BodySpecification.mesh(cname, mesh, parent_T_self=HomogeneousTransformationMatrix(data=_pose_matrix(pose).to_np()))
+                spec = BodySpecification.mesh(name=cname, filename=mesh, parent_T_self=HomogeneousTransformationMatrix(data=_pose_matrix(pose).to_np()))
                 cls = _object_kind(model)
                 if cls is not None:
-                    cls.get_annotation_specification(cname, spec, parent_connection_specification=Connection6DoFSpecification()
-                                                     ).spawn(self.world, parent=self.world.root)
+                    cls.get_annotation_specification(name=cname, root_specification=spec, parent_connection_specification=Connection6DoFSpecification()
+                                                     ).spawn(world=self.world, parent=self.world.root)
                 else:
                     spec.connection_specification = Connection6DoFSpecification()
-                    spec.spawn(self.world, parent=self.world.root)
+                    spec.spawn(world=self.world, parent=self.world.root)
                 t["role"], t["annotation"] = "object", cls and cls.__name__
             elif kind == "robot" and model in ROBOTS and not any(p is ROBOTS[model] for p, _ in self.robots.values()):
                 p = st.get("pose")
@@ -620,12 +735,12 @@ class World:
                 t["role"] = "robot"
             elif kind == "robot":  # (one CRAM does not drive: bodies it keeps clear of, a MinimalRobot)
                 src, gone = _passive_xml(path, here, prefix=f"{name}_", joints=True)
-                pw = MJCFParser.from_file(src).create_world()
+                pw = MJCFParser.from_file(file_path=src).create_world()
                 [root] = list(gone) if gone else [next(b for b in pw.bodies if b is not pw.root).name.name]
-                self.world.merge_world_at_pose(pw, _tf(x, y, z, yaw))
-                self.passive[name] = self.world.get_body_by_name(root)
+                self.world.merge_world_at_pose(other=pw, pose=_tf(x, y, z, yaw))
+                self.passive[name] = self.world.get_body_by_name(name=root)
                 from semantic_digital_twin.robots.minimal_robot import MinimalRobot
-                MinimalRobot.from_branch_in_world(self.passive[name])  # (a robot to cramera, not an object; CRAM plans not for it)
+                MinimalRobot.from_branch_in_world(branch_root=self.passive[name])  # (a robot to cramera, not an object; CRAM plans not for it)
                 t["role"] = "passive"
         except Exception as e:
             self.notes[name] = f"{type(e).__name__}: {e}"[:300]
@@ -636,15 +751,15 @@ class World:
         from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer, Handle
         w = self.world
         with w.modify_world():
-            w.add_semantic_annotations(WorldReasoner(w).infer_semantic_annotations())
+            w.add_semantic_annotations(semantic_annotations=WorldReasoner(world=w).infer_semantic_annotations())
         handles = []
-        for drawer in w.get_semantic_annotations_by_type(Drawer):
+        for drawer in w.get_semantic_annotations_by_type(semantic_annotation_type=Drawer):
             hn = f"{drawer.root.name.name}_handle"
-            if drawer.handle is None and w.is_kinematic_structure_entity_in_world_by_name(hn):
-                drawer.handle = Handle(root=w.get_body_by_name(hn))
+            if drawer.handle is None and w.is_kinematic_structure_entity_in_world_by_name(name=hn):
+                drawer.handle = Handle(root=w.get_body_by_name(name=hn))
                 handles.append(drawer.handle)
         with w.modify_world():
-            w.add_semantic_annotations(handles)
+            w.add_semantic_annotations(semantic_annotations=handles)
 
     # -- the lobby's state
 
@@ -663,11 +778,16 @@ class World:
                 for j, q in joints.items():
                     cn = f"{n}_{j}"
                     try:
-                        w.state[w.get_connection_by_name(cn).raw_dof.id].position = -float(q) if cn in TURNED else float(q)
+                        w.state[w.get_connection_by_name(name=cn).raw_dof.id].position = -float(q) if cn in TURNED else float(q)
                     except Exception:
                         pass  # (not CRAM's: a free joint, a planar base's, taken out)
                 if role == "passive" and st.get("pose"):
-                    self.passive[n].parent_connection.origin = HomogeneousTransformationMatrix(
+                    root = self.passive[n]
+                    if not isinstance(root.parent_connection, Connection6DoF):  # (a fixed base, Daisy's: no joint, a FixedConnection)
+                        with w.modify_world():
+                            w.remove_connection(connection=root.parent_connection)
+                            w.add_connection(connection=Connection6DoF.create_with_dofs(world=w, parent=w.root, child=root))
+                    root.parent_connection.origin = HomogeneousTransformationMatrix(
                         data=_pose_matrix(st["pose"]).to_np(), reference_frame=w.root)
             elif role == "robot":
                 prof, robot = self.robots[n]
@@ -679,7 +799,7 @@ class World:
                     if j in prof.base or prof.skip(j):
                         continue
                     try:
-                        w.state[w.get_connection_by_name(j).raw_dof.id].position = float(q)
+                        w.state[w.get_connection_by_name(name=j).raw_dof.id].position = float(q)
                     except Exception:
                         pass
         w.notify_state_change()
@@ -695,10 +815,10 @@ class World:
             c = body.parent_connection
             if not isinstance(c, Connection6DoF):  # (CRAM's pick and place fix it: to a hand, to the world)
                 with w.modify_world():
-                    w.remove_connection(c)
-                    w.add_connection(Connection6DoF.create_with_dofs(world=w, parent=w.root, child=body))
+                    w.remove_connection(connection=c)
+                    w.add_connection(connection=Connection6DoF.create_with_dofs(world=w, parent=w.root, child=body))
             elif c.parent is not w.root:
-                w.move_branch(body, w.root)
+                w.move_branch(branch_root=body, new_parent=w.root)
             with w.modify_world():
                 body.parent_connection.origin = HomogeneousTransformationMatrix(data=M, reference_frame=w.root)
         w.notify_state_change()
@@ -742,12 +862,12 @@ def _run(robot_name, make, collision_avoidance=True, drive_base=True):
         from coraplex.robot_plans.plan_transformations import WriteTheOdometryInsteadOfDriving
         kw["plan_adaptations"] = [a for a in KinematicallySimulatedPlanExecutor.__dataclass_fields__["plan_adaptations"].default_factory()
                                   if not isinstance(a, WriteTheOdometryInsteadOfDriving)]
-    context = StatechartContext.with_extensions(w, [RobotAccess(robot=robot), StatementGrounding()])
-    ex = KinematicallySimulatedPlanExecutor(context, collision_avoidance=collision_avoidance, **kw)
+    context = StatechartContext.with_extensions(world=w, extensions=[RobotAccess(robot=robot), StatementGrounding()])
+    ex = KinematicallySimulatedPlanExecutor(context=context, collision_avoidance=collision_avoidance, **kw)
     nodes = make(ex.context)
     nodes = list(nodes) if isinstance(nodes, (list, tuple)) else [nodes]
     acts = list(prof.ctrl)
-    dofs = [w.get_connection_by_name(prof.ctrl[a][0]).raw_dof.id for a in acts]
+    dofs = [w.get_connection_by_name(name=prof.ctrl[a][0]).raw_dof.id for a in acts]
     scale = [prof.ctrl[a][1] for a in acts]
     ctrl, base = [], []
 
@@ -765,8 +885,8 @@ def _run(robot_name, make, collision_avoidance=True, drive_base=True):
     failed = None
     try:
         sc = Statechart(context=ex.context)
-        sc.add_node(Sequence(nodes=nodes))
-        ex.compile(sc)
+        sc.add_node(node=Sequence(nodes=nodes))
+        ex.compile(statechart=sc)
         ex.execute()
     except Exception as e:  # (what it did till then is given back too: it can be played back)
         failed = _failed(e)
@@ -821,11 +941,12 @@ def plan(snapshot, robot, make, args=(), kwargs=None, collision_avoidance=True, 
 
 def sync(snapshot):
     """CRAM's world brought to the lobby's `snapshot` (as plan's), nothing planned: the
-    cramera viewer following the lobby (lobby.CramSync). Returns Reply {ok, ms}."""
+    cramera viewer following the lobby (lobby.CramSync). Returns Reply {ok, ms, notes:
+    {name: why it is not in CRAM's world}}."""
     t0 = time.time()
     try:
         WORLD.take(json.loads(snapshot) if isinstance(snapshot, str) else snapshot)
-        return Reply(ok=True, ms=round(1000 * (time.time() - t0)))
+        return Reply(ok=True, ms=round(1000 * (time.time() - t0)), notes=WORLD.notes)
     except Exception as e:
         return _failed(e)
 

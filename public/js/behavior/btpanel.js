@@ -10,7 +10,7 @@
 //   bt.run('Move all forward=1', 'text')  bt.stop()  bt.status()  bt.example('follow')
 // ?behavior=<example> runs that example once the page is ready (main.js).
 
-import { IDLE, RUNNING, Runner, parse } from './bt.js';
+import { FAILURE, IDLE, RUNNING, Runner, parse } from './bt.js';
 import { BtEditor } from './bteditor.js';
 import { PyRunner, checkPython, loadPython } from './pybt.js';
 import { askName, linkButton } from '../world/stage.js';
@@ -361,6 +361,22 @@ export class BehaviorPanel {
     });
   }
 
+  // To the browser console, as console.error with "[BT]": a parse error, the
+  // run's error, and each node as it turns failure (with its info), once each.
+  logFailures(r, rows) {
+    const log = this.failLog ??= {};
+    if (log.runner !== r) Object.assign(log, { runner: r, failed: [], error: null });
+    if (this.error && this.error !== log.parse) console.error(`[BT] ${this.error}`);
+    log.parse = this.error;
+    rows.forEach((x, i) => {
+      const failed = x.status === FAILURE;
+      if (failed && !log.failed[i]) console.error(`[BT] ${x.text} failed${x.info ? `: ${x.info}` : ''}${r?.time != null ? ` (${r.time.toFixed(1)} s)` : ''}`);
+      log.failed[i] = failed;
+    });
+    if (r?.error && r.error !== log.error) console.error(`[BT] stopped: ${r.error}${r.errorLine ? ` (line ${r.errorLine})` : ''}`);
+    log.error = r?.error ?? null;
+  }
+
   update() {
     const r = this.runner;
     const rows = r?.rows() ?? [];
@@ -370,6 +386,7 @@ export class BehaviorPanel {
       this.rows[i].info.textContent = x.info;
       this.rows[i].row.title = x.info || x.title;  // (the whole of it: the row cuts it short)
     });
+    this.logFailures(r, rows);
     const running = r?.status === RUNNING;
     this.stopButton.disabled = !running;
     this.runLabel.textContent = running ? 'Restart' : 'Run';

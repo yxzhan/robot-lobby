@@ -140,6 +140,7 @@ def _lobby_garmi_xml(path, tmp):
     return out
 
 
+_LOBBY_MODULE = "lobby_cram_robots"  # (the module the lobby's robot classes are found in)
 _LOBBY_GARMI = globals().get("_LOBBY_GARMI") or {}  # LobbyGarmi's class, the model it is read from, CRAM's copy of it (xml)
 
 
@@ -160,33 +161,35 @@ def _lobby_garmi_class():
         def from_description(cls):
             import tempfile
             _LOBBY_GARMI["xml"] = _lobby_garmi_xml(_LOBBY_GARMI["path"], tempfile.mkdtemp(prefix="lobby_garmi_"))
-            world = MJCFParser.from_file(_LOBBY_GARMI["xml"]).create_world()
+            world = MJCFParser.from_file(file_path=_LOBBY_GARMI["xml"]).create_world()
             with world.modify_world():
-                world.root.name = PrefixedName("base_link")
-            return cls.from_world(world)
+                world.root.name = PrefixedName(name="base_link")
+            return cls.from_world(world=world)
 
         def _setup_collision_rules(self):
             cm = self._world.collision_manager
-            cm.add_default_rule(AvoidExternalCollisions(buffer_zone_distance=0.05, violated_distance=0.0, robot=self))
+            cm.add_default_rule(rule=AvoidExternalCollisions(buffer_zone_distance=0.05, violated_distance=0.0, robot=self))
             # (the base's shell keeps a wider berth, as Garmi's: its covers, here the chassis)
-            cm.add_default_rule(AvoidExternalCollisions(buffer_zone_distance=0.2, violated_distance=0.05, robot=self,
-                                                        body_subset={self._world.get_body_in_branch_by_name(self.root, "chassis_link")}))
+            cm.add_default_rule(rule=AvoidExternalCollisions(buffer_zone_distance=0.2, violated_distance=0.05, robot=self,
+                                                        body_subset={self._world.get_body_in_branch_by_name(branch_root=self.root, name="chassis_link")}))
             # (its links clear of each other: an arm not through its body, nor through the other arm)
             allowed = set()
             for a, b in _self_collision_allowed(_LOBBY_GARMI["xml"], GARMI_SELF_BUFFER):
                 try:
-                    ba, bb = (self._world.get_body_in_branch_by_name(self.root, n) for n in (a, b))
+                    ba, bb = (self._world.get_body_in_branch_by_name(branch_root=self.root, name=n) for n in (a, b))
                 except Exception:
                     continue  # (a body CRAM's world has not: none of GARMI's)
                 if ba.has_collision() and bb.has_collision():
-                    allowed.add(CollisionCheck.create_for_bodies_with_collision(ba, bb))
-            cm.add_ignore_collision_rule(SelfCollisionMatrixRule(allowed_collision_pairs=allowed))
-            cm.add_default_rule(AvoidSelfCollisions(buffer_zone_distance=GARMI_SELF_BUFFER, violated_distance=0.0, robot=self))
+                    allowed.add(CollisionCheck.create_for_bodies_with_collision(body_a=ba, body_b=bb))
+            cm.add_ignore_collision_rule(rule=SelfCollisionMatrixRule(allowed_collision_pairs=allowed))
+            cm.add_default_rule(rule=AvoidSelfCollisions(buffer_zone_distance=GARMI_SELF_BUFFER, violated_distance=0.0, robot=self))
     # (CRAM names a semantic annotation's type by its module and finds it by importing
-    # that, merging worlds: this kernel's namespace is no module. Kept with Garmi's own.)
-    import semantic_digital_twin.robots.garmi as garmi_module
-    LobbyGarmi.__module__, LobbyGarmi.__qualname__ = garmi_module.__name__, "LobbyGarmi"
-    garmi_module.LobbyGarmi = LobbyGarmi
+    # that, merging worlds: this kernel's namespace is no module. Shown as Garmi, so in a
+    # module of its own: in Garmi's, the name would find Garmi's own class.)
+    import sys, types
+    mod = sys.modules.setdefault(_LOBBY_MODULE, types.ModuleType(_LOBBY_MODULE))
+    LobbyGarmi.__module__, LobbyGarmi.__name__, LobbyGarmi.__qualname__ = _LOBBY_MODULE, "Garmi", "Garmi"
+    mod.Garmi = LobbyGarmi
     _LOBBY_GARMI["cls"] = LobbyGarmi
     return LobbyGarmi
 

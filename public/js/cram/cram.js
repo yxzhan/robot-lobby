@@ -22,7 +22,7 @@
 
 import { launchBinder } from '../net/serverpanel.js';
 
-const BINDER = { hub: 'https://binder.intel4coro.de', repo: 'gh/yxzhan/cramera/binder', path: '' };
+const BINDER = { hub: 'https://binder.intel4coro.de', repo: 'gh/yxzhan/cramera/binder-dev', path: '' };
 const KEY = 'mujoco-filament/cram-session';
 const MODULE = new URL('./lobby_cram.py', import.meta.url);
 const ROBOTS = ['garmi.py', 'pr2.py'].map((f) => new URL(`./robots/${f}`, import.meta.url));  // (robot profiles, run after it)
@@ -47,6 +47,13 @@ const store = {
   set(v) { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch { /* (no storage) */ } },
 };
 
+// A session's URL with its token (opens its JupyterLab).
+const sessionUrl = ({ base, token }) => {
+  const u = new URL(base);
+  u.searchParams.set('token', token);
+  return u.href;
+};
+
 // {base, token} of a session URL with ?token=.
 function parseSession(href) {
   const u = new URL(href), token = u.searchParams.get('token');
@@ -57,7 +64,7 @@ function parseSession(href) {
   return token ? { base: u.href, token } : null;
 }
 
-const source = (url) => fetch(url).then((r) => {
+const source = (url) => fetch(url, { cache: 'no-cache' }).then((r) => {
   if (!r.ok) throw new Error(`${url}: ${r.status}`);
   return r.text();
 });
@@ -189,12 +196,14 @@ class Cram {
       if (await this.alive()) break;
       this.session = null;
     }
-    if (!this.session) {
+    const launched = !this.session;
+    if (launched) {
       this.status('launching', 'starting a CRAM session on Binder');
       const href = await launchBinder(BINDER, (phase, msg) => this.status('launching', `${phase}: ${msg}`));
       this.session = { ...parseSession(href), client: crypto.randomUUID() };
     }
     store.set({ base: this.session.base, token: this.session.token });
+    console.log(`[CRAM] session ${launched ? 'launched' : 'reused'}: ${sessionUrl(this.session)}`);
 
     this.status('connecting', 'the CRAM kernel');
     let k = (await this.api('kernels')).find((x) => x.name === KERNEL);

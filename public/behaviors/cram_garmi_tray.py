@@ -66,6 +66,7 @@ TRAY_STILL = 1.0             # s (simulated): and still this long (moving less t
 TRAY_REST = 0.003            # m
 TRAY_FLOOR = 0.012           # m: the tray's floor over its body's origin (its board's top)
 BOWL_ORIGIN = 0.0325         # m: the bowl's free body over its bottom
+PICK_LIFT = 0.2              # m: the pick's hand rises this much with the object after the grasp (cram_garmi_tray.cram.py pick's lift; CRAM's default 0.1)
 PLACE_ABOVE = 0.2            # m: the place's pre-place, GARMI's TCP this far over where it lets the bowl go (clear of the
                              # tray's 11 cm end boards and the G1's hands), coming straight down from there (coraplex's: 0.1)
 ON_TRAY = (0.09, 0.15, 0.03)  # m: the bowl on the tray, its middle this near the tray's (along its x, its y) and its bottom
@@ -361,8 +362,10 @@ def take_out(obj):
     return py_trees.decorators.Retry(f"take {obj} out, again if it fails", py_trees.composites.Sequence(
         f"pick {obj}, park, check", memory=True, children=[
             py_trees.composites.Selector(f"{obj} picked up", memory=True, children=[
-                Held(obj), py_trees.composites.Sequence(f"park, pick {obj}", memory=True, children=[step("park", "park"), step(f"pick {obj}", "pick", lambda: plan[obj])])]),
-            step("park", "park"), Check(f"pick {obj}: check", obj)]), TRIES)
+                Held(obj), py_trees.composites.Sequence(f"park, pick {obj}", memory=True, children=[step("park", "park"), step(f"pick {obj}", "pick", lambda: plan[obj], lift=PICK_LIFT)])]),
+                step("park", "park"),
+                Check(f"pick {obj}: check", obj)
+            ]), TRIES)
 
 
 def onto_tray(obj):
@@ -386,8 +389,8 @@ tasks = py_trees.composites.Sequence("GARMI's steps", memory=True, children=[
 # the recording saved after the last step, and also when a step fails for good (the tree then fails)
 steps = py_trees.composites.Selector("GARMI's steps, the recording saved", memory=True, children=[
     py_trees.composites.Sequence("GARMI's steps, save", memory=True, children=[tasks, save()]),
-    py_trees.composites.Sequence("a step failed: save, fail", memory=True, children=[
-        save(failed=True), py_trees.behaviours.Failure("a step failed")]),
+    # py_trees.composites.Sequence("a step failed: save, fail", memory=True, children=[
+    #     save(failed=True), py_trees.behaviours.Failure("a step failed")]),
 ]) if SAVE_AS else tasks
 spawn = lobby.Spawn("kitchen, table, tray, bowl, GARMI, G1 and TIAGo", things)
 root = py_trees.composites.Sequence("GARMI (CRAM); G1, TIAGo (teleoperated): the bowl onto the tray", memory=True, children=[

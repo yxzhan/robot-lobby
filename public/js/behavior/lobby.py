@@ -717,6 +717,11 @@ class CramSync(py_trees.behaviour.Behaviour):
       v = r.get('value') if isinstance(r.get('value'), dict) else {}
       if r.get('ok') and v.get('ok'):
         self.n, self.ms = self.n + 1, v.get('ms')
+        notes = v.get('notes') or {}
+        if notes != getattr(self, 'last_notes', {}):  # (what CRAM's world left out: each new set once)
+          self.last_notes = notes
+          for k, why in notes.items():
+            print(f'{self.name}: {k} not in CRAM\'s world: {why}')
       else:
         self.feedback_message = 'failed: ' + str(v.get('error') or r.get('error'))[:200]
         err = (str(v.get('error') or r.get('error')), v.get('where'))

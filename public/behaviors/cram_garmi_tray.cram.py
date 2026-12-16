@@ -7,7 +7,7 @@ import math
 import coraplex.robot_plans.actions.composite.transporting as T
 from coraplex.robot_plans.actions.core.robot_body import ParkArmsAction
 from coraplex.robot_plans.plan_transformations import MoveAndOpenAction
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional as Pose
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer
 
 
@@ -17,32 +17,40 @@ def park(p):
 
 def open_drawer(p, drawer):
     """The drawer (the lobby's "r1/<its body>") opened by its handle, by the grasps closest to where GARMI stands."""
-    return MoveAndOpenAction.from_handle_by_closest_grasps(p.annotation(drawer, Drawer).handle,
-                                                          p.robot.get_right_arm_if_specified(), p.context)
+    return MoveAndOpenAction.from_handle_by_closest_grasps(handle=p.annotation(drawer, Drawer).handle,
+                                                          arm=p.robot.get_right_arm_if_specified(), context=p.context)
 
 
 def close_drawer(p, drawer):
-    """The drawer pushed shut by its handle: MoveAndOpenAction with CloseAction for its
-    OpenAction (coraplex has no MoveAndCloseAction)."""
-    import inspect
-    from coraplex.datastructures.enums import ReachFraction
+    """The drawer pushed shut by its handle: MoveAndOpenAction.from_handle_by_closest_grasps
+    with CloseAction for its OpenAction (coraplex has no MoveAndCloseAction)."""
     from coraplex.robot_plans.actions.core.container import CloseAction
-    P = inspect.getmodule(MoveAndOpenAction)  # (its names: a, variable, flat_variable, GraspsByCloseness, ...)
     arm, handle = p.robot.get_right_arm_if_specified(), p.annotation(drawer, Drawer).handle
     at = Pose(reference_frame=handle.root)
-    standing = P.variable(Pose, domain=P.ReachabilityLocation(target_pose=at, arm=arm, reach_fraction=ReachFraction.ACCESSING,
-                                                              context=p.context))
-    return P.a(P.MoveAndOpenAction)(
-        navigate=P.a(P.NavigateAction)(target_location=standing),
-        face_and_look_at=P.a(P.FaceAndLookAtAction)(face_at=P.a(P.FaceAtAction)(target=at),
-                                                    look_at=P.a(P.LookAtAction)(target=at)),
-        open_container=P.a(CloseAction)(grasp=P.flat_variable(P.GraspsByCloseness(handle, standing, P.GraspsByCloseness.number_of_grasps)),
-                                        arm=arm))
+    standing = T.variable(T.Pose2Dimensional, domain=T.ReachabilityLocation(target_pose=at, arm=arm, reach_fraction=T.ReachFraction.ACCESSING,
+                                                                           context=p.context))
+    return T.a(T.MoveAndOpenAction)(
+        navigate=T.a(T.NavigateAction)(planar_goal_pose=standing),
+        face_and_look_at=T.a(T.FaceAndLookAtAction)(face_at=T.a(T.FaceAtAction)(look_target=at),
+                                                    look_at=T.a(T.LookAtAction)(look_target=at)),
+        open_container=T.a(CloseAction)(grasp_candidate=T.variable_from(T.GraspsByCloseness(
+            graspable=handle, standing_position=standing, number_of_grasps=T.GraspsByCloseness.number_of_grasps)), arm=arm))
 
 
-def pick(p, obj):
-    return T.MoveAndPickUpAction.from_graspable_by_closest_grasps(graspable=p.annotation(obj), arm=p.robot.get_right_arm_if_specified(),
-                                                                  context=p.context)
+def pick(p, obj, lift=0.1):
+    """MoveAndPickUpAction.from_graspable_by_closest_grasps (the grasps closest to where GARMI
+    stands, the closest first), but lifting `lift` m after the grasp (PickUpAction's
+    retreat_distance; that one has none: CRAM's default, 0.1)."""
+    g, arm = p.annotation(obj), p.robot.get_right_arm_if_specified()
+    at = Pose(reference_frame=g.root)
+    standing = T.variable(T.Pose2Dimensional, domain=T.ReachabilityLocation(target_pose=at, arm=arm, context=p.context))
+    return T.a(T.MoveAndPickUpAction)(
+        navigate=T.a(T.NavigateAction)(planar_goal_pose=standing),
+        face_and_look_at=T.a(T.FaceAndLookAtAction)(face_at=T.a(T.FaceAtAction)(look_target=at),
+                                                    look_at=T.a(T.LookAtAction)(look_target=at)),
+        pick_up=T.a(T.PickUpAction)(grasp_candidate=T.variable_from(T.GraspsByCloseness(
+            graspable=g, standing_position=standing, number_of_grasps=T.GraspsByCloseness.number_of_grasps)),
+            arm=arm, retreat_distance=lift))
 
 
 def place(p, obj, target, above=None):
@@ -57,10 +65,10 @@ def place(p, obj, target, above=None):
     yaw = (math.atan2(xa[1], xa[0]) - (math.pi / 2 if side else 0)
            - math.atan2(R[1, 0], R[0, 0]) + math.atan2(y - R[1, 3], x - R[0, 3]))
     goal = Pose.from_xyz_rpy(x=x, y=y, z=z, yaw=float(yaw), reference_frame=w.root)
+    standing = T.variable(T.Pose2Dimensional, domain=T.ReachabilityLocation(target_pose=goal, arm=arm, context=p.context))
     return T.a(T.MoveAndPlaceAction)(
-        carry=T.a(T.CarryAction)(navigate=T.a(T.NavigateAction)(target_location=T.variable(
-            Pose, domain=T.ReachabilityLocation(target_pose=goal, arm=arm, context=p.context)))),
-        face_and_look_at=T.a(T.FaceAndLookAtAction)(face_at=T.a(T.FaceAtAction)(target=goal),
-                                                    look_at=T.a(T.LookAtAction)(target=goal)),
-        place=T.a(T.PlaceAction)(object_designator=p.annotation(obj), target_location=goal,
+        carry=T.a(T.CarryAction)(navigate=T.a(T.NavigateAction)(planar_goal_pose=standing), holding_arms=[arm]),
+        face_and_look_at=T.a(T.FaceAndLookAtAction)(face_at=T.a(T.FaceAtAction)(look_target=goal),
+                                                    look_at=T.a(T.LookAtAction)(look_target=goal)),
+        place=T.a(T.PlaceAction)(graspable=p.annotation(obj), goal_pose=goal, arm=arm,
                                  **({} if above is None else {"retreat_distance": float(above)})))
