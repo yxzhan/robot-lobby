@@ -8,7 +8,7 @@ import py_trees
 from py_trees.common import Status
 import lobby
 
-SYNC = 0.1                   # s (wall): CRAM's world taken to the lobby's state this often at most
+SYNC = 0.01                   # s (wall): CRAM's world taken to the lobby's state this often at most
 SAVE_AS = "teleop"           # the recording saved as this scene and the time (teleop_1215_154210) when the tree is stopped; None: not saved
 TASK = "teleop"              # the task label saved with it
 
