@@ -643,6 +643,7 @@ class World:
         self.passive = {}     # name: its root body
         self.base_frame = {}  # name: the lobby's base when taken (x, y, yaw, its base joints)
         self.notes = {}       # name: why it is not in CRAM's world
+        self.timing = {}      # part: ms of the last take (sync's parts)
 
     def cram_name(self, name):
         """CRAM's body name of the lobby's `name`: an object's its asset's ("r4": "coraplex_bowl"), else _cram_name's."""
@@ -711,7 +712,9 @@ class World:
         then its state taken."""
         key = sorted((t["name"], t["model"]) for t in snap["things"])
         if self.world is None or key != self.key:
+            t0 = time.perf_counter()
             self.build(snap)
+            self.timing["build"] = 1000 * (time.perf_counter() - t0)
             self.key = key
         self.set_state(snap.get("state") or {})
 
@@ -807,8 +810,14 @@ class World:
         objects (one a hand holds stays in it while the lobby has it HELD_KEEP near; one
         CRAM put down stays where it is while the lobby has it PUT_TOL near)."""
         from semantic_digital_twin.world_description.connections import Connection6DoF
-        w = self.world
+        w, tm, clock = self.world, self.__dict__.setdefault("timing", {}), time.perf_counter
+
+        def lap(part, t0):  # (part's ms, added: a time measured in pieces; the clock now)
+            now = clock()
+            tm[part] = tm.get(part, 0.0) + 1000 * (now - t0)
+            return now
         for n, t in self.things.items():
+            t0 = clock()
             st = state.get(n)
             if not st:
                 continue
@@ -820,6 +829,17 @@ class World:
                         w.state[w.get_connection_by_name(name=cn).raw_dof.id].position = -float(q) if cn in TURNED else float(q)
                     except Exception:
                         pass  # (not CRAM's: a free joint, a planar base's, taken out)
+                t0 = lap("joints", t0)
+                for bn, pose in (st.get("free") or {}).items():  # (its free bodies, an environment's ball: where the lobby has them)
+                    try:
+                        c = w.get_body_by_name(name=f"{n}_{bn}").parent_connection
+                    except Exception:
+                        continue
+                    if isinstance(c, Connection6DoF):
+                        with w.modify_world():
+                            c.origin = HomogeneousTransformationMatrix(
+                                data=np.linalg.inv(c.parent.global_pose.to_np()) @ _pose_matrix(pose).to_np(), reference_frame=c.parent)
+                t0 = lap("free", t0)
                 if role == "passive" and st.get("pose"):
                     root = self.passive[n]
                     if not isinstance(root.parent_connection, Connection6DoF):  # (a fixed base, Daisy's: no joint, a FixedConnection)
@@ -828,6 +848,7 @@ class World:
                             w.add_connection(connection=Connection6DoF.create_with_dofs(world=w, parent=w.root, child=root))
                     root.parent_connection.origin = HomogeneousTransformationMatrix(
                         data=_pose_matrix(st["pose"]).to_np(), reference_frame=w.root)
+                    t0 = lap("bases", t0)
             elif role == "robot":
                 prof, robot = self.robots[n]
                 if st.get("pose"):
@@ -841,7 +862,10 @@ class World:
                         w.state[w.get_connection_by_name(name=j).raw_dof.id].position = float(q)
                     except Exception:
                         pass
+                t0 = lap("joints", t0)
+        t0 = clock()
         w.notify_state_change()
+        t0 = lap("notify", t0)
         for n in self.objects():
             st = state.get(n)
             if not st or not st.get("pose"):
@@ -860,7 +884,9 @@ class World:
                 w.move_branch(branch_root=body, new_parent=w.root)
             with w.modify_world():
                 body.parent_connection.origin = HomogeneousTransformationMatrix(data=M, reference_frame=w.root)
+        t0 = lap("objects", t0)
         w.notify_state_change()
+        lap("notify", t0)
 
 
 WORLD = globals().get("WORLD") or World()  # (this file run again: the world kept, with this run's methods)
@@ -981,11 +1007,17 @@ def plan(snapshot, robot, make, args=(), kwargs=None, collision_avoidance=True, 
 def sync(snapshot):
     """CRAM's world brought to the lobby's `snapshot` (as plan's), nothing planned: the
     cramera viewer following the lobby (lobby.CramSync). Returns Reply {ok, ms, notes:
-    {name: why it is not in CRAM's world}}."""
-    t0 = time.time()
+    {name: why it is not in CRAM's world}, parts: {part: ms} (parse, build (when the
+    world was built anew), joints, free (an environment's free bodies), bases (passive
+    robots'), objects, notify (notify_state_change: what follows a change, the cramera
+    viewer's publishing among it))}."""
+    t0 = time.perf_counter()
     try:
-        WORLD.take(json.loads(snapshot) if isinstance(snapshot, str) else snapshot)
-        return Reply(ok=True, ms=round(1000 * (time.time() - t0)), notes=WORLD.notes)
+        snap = json.loads(snapshot) if isinstance(snapshot, str) else snapshot
+        WORLD.timing = {"parse": 1000 * (time.perf_counter() - t0)}
+        WORLD.take(snap)
+        return Reply(ok=True, ms=round(1000 * (time.perf_counter() - t0), 1), notes=WORLD.notes,
+                     parts={k: round(v, 1) for k, v in WORLD.timing.items()})
     except Exception as e:
         return _failed(e)
 

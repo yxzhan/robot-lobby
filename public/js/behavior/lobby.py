@@ -83,6 +83,7 @@ Removing and resetting ask the user first in a tree the Agent runs (while
 its "Ask before removing or resetting" is on); declined, the tree fails.
 """
 
+import collections
 import json
 import math
 import time as _clock  # (time() here is the simulated one)
@@ -698,14 +699,41 @@ class CramSync(py_trees.behaviour.Behaviour):
   following it: a snapshot sent every `period` s (wall) at most, once the last
   one's reply is in, none while a CramPlan plans (it goes on as the plan plays: held
   objects CRAM loses meanwhile its next plan's held gives back). Always RUNNING (run it in a
-  Parallel beside the steps)."""
+  Parallel beside the steps).
 
-  def __init__(self, name='CRAM sync', period=0.2):
+  Each sync's times (ms) are kept in .timings (the last `keep`), their means over the
+  last `mean` shown as its feedback and printed every `report` s (None: not printed):
+  cycle (from one sync's start to the next's), snapshot (the lobby's state taken, in
+  the page), net (the kernel's round trip but CRAM's part: the network to the Binder
+  session and back, Jupyter's messages), cram (lobby_cram.sync, its parts: parse,
+  build, joints, free, bases, objects, notify), wait (its reply in till the tree's next
+  tick looks; the tree ticks every 0.1 s of simulated time), held (from then till the
+  next sync is sent: `period` not over yet, a CramPlan planning)."""
+
+  def __init__(self, name='CRAM sync', period=0.2, report=10.0, mean=20, keep=10000):
     super().__init__(name)
-    self.period = period
+    self.period, self.report, self.mean = period, report, mean
+    self.timings = collections.deque(maxlen=keep)
 
   def initialise(self):
     self.job, self.t, self.n, self.t0, self.ms = None, 0.0, 0, _clock.monotonic(), None
+    self.sent, self.snap_ms, self.reported = None, 0.0, _clock.monotonic()
+
+  def means(self, last=None):
+    """The mean of each time over the last `last` syncs (all kept: None): {name: ms}."""
+    rows = list(self.timings)[-last:] if last else list(self.timings)
+    keys = dict.fromkeys(k for r in rows for k in r if k != 'read')
+    return {k: sum(r[k] for r in rows if k in r) / sum(k in r for r in rows) for k in keys}
+
+  def summary(self, last=None):
+    m = self.means(last)
+    if not m:
+      return 'no sync yet'
+    parts = ', '.join(f'{k[5:]} {v:.0f}' for k, v in m.items() if k.startswith('cram.') and v >= 0.5)
+    return (f'{1000 / m["cycle"]:.1f}/s: cycle {m["cycle"]:.0f} ms = snapshot {m["snapshot"]:.0f}'
+            f' + net {m["net"]:.0f} + CRAM {m["cram"]:.0f}' + (f' ({parts})' if parts else '')
+            + f' + tick wait {m["wait"]:.0f} + held {m.get("held", 0):.0f}' if 'cycle' in m else
+            f'snapshot {m["snapshot"]:.0f} + net {m["net"]:.0f} + CRAM {m["cram"]:.0f} + tick wait {m["wait"]:.0f} ms')
 
   def update(self):
     now = _clock.monotonic()
@@ -717,6 +745,12 @@ class CramSync(py_trees.behaviour.Behaviour):
       v = r.get('value') if isinstance(r.get('value'), dict) else {}
       if r.get('ok') and v.get('ok'):
         self.n, self.ms = self.n + 1, v.get('ms')
+        tm, cram = r.get('timing') or {}, float(v.get('ms') or 0.0)
+        row = {'snapshot': self.snap_ms, 'net': tm.get('run', 0.0) - cram, 'cram': cram, 'wait': tm.get('wait', 0.0)}
+        row.update({f'cram.{k}': float(x) for k, x in (v.get('parts') or {}).items()})
+        row['read'] = now
+        if 'cram.build' not in row:  # (a world built anew: not a sync's usual time)
+          self.timings.append(row)
         notes = v.get('notes') or {}
         if notes != getattr(self, 'last_notes', {}):  # (what CRAM's world left out: each new set once)
           self.last_notes = notes
@@ -730,8 +764,19 @@ class CramSync(py_trees.behaviour.Behaviour):
           print(f'{self.name} failed: {err[0]}' + (f'\n{err[1]}' if err[1] else ''))
     if _planning or now - self.t < self.period:
       return Status.RUNNING
-    self.job, self.t = cram_run(cram_call('sync', cram_snapshot())), now
-    self.feedback_message = f'{self.n / max(now - self.t0, 1e-6):.1f} a second ({self.ms} ms in CRAM)'
+    if self.sent is not None and self.timings and 'cycle' not in self.timings[-1]:
+      last = self.timings[-1]
+      last['cycle'] = 1000 * (now - self.sent)  # (the last sync's start to this one's)
+      last['held'] = 1000 * (now - last.pop('read', now))
+    t0 = _clock.perf_counter()
+    snap = cram_snapshot()
+    self.snap_ms = 1000 * (_clock.perf_counter() - t0)
+    self.job, self.t, self.sent = cram_run(cram_call('sync', snap)), now, now
+    if self.timings:
+      self.feedback_message = self.summary(self.mean)
+    if self.report and now - self.reported >= self.report and self.timings:
+      self.reported = now
+      print(f'{self.name}: {self.summary(self.mean)}')
     return Status.RUNNING
 
   def terminate(self, new_status):

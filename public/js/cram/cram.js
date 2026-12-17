@@ -102,9 +102,12 @@ class Kernel {
     if (m.msg_type === 'stream') o.stdout += c.text;
     else if (m.msg_type === 'execute_result' || m.msg_type === 'display_data') o.value = c.data['application/json'] ?? c.data['text/plain'];
     else if (m.msg_type === 'error') o.error = `${c.ename}: ${c.evalue}\n${(c.traceback ?? []).join('\n').replace(/\x1b\[[0-9;]*m/g, '').slice(-2000)}`;
+    else if (m.msg_type === 'status' && c.execution_state === 'busy') p.busy ??= performance.now();
     else if (m.msg_type === 'status' && c.execution_state === 'idle') {
       this.pending.delete(m.parent_header.msg_id);
-      p.resolve({ ok: !o.error, ...o });
+      const now = performance.now();
+      // ms: sent to idle (the kernel's whole round trip); busy: sent to its busy (there and its first word back)
+      p.resolve({ ok: !o.error, ...o, timing: { ms: now - p.sent, busy: (p.busy ?? now) - p.sent } });
     }
   }
 
@@ -112,7 +115,7 @@ class Kernel {
     if (this.closed) return Promise.resolve({ ok: false, error: 'the kernel connection is closed' });
     const id = crypto.randomUUID();
     return new Promise((resolve) => {
-      this.pending.set(id, { resolve, out: { stdout: '', value: null, error: null } });
+      this.pending.set(id, { resolve, out: { stdout: '', value: null, error: null }, sent: performance.now() });
       this.ws.send(JSON.stringify({
         header: { msg_id: id, msg_type: 'execute_request', username: 'lobby', session: this.session.client, version: '5.3' },
         parent_header: {}, metadata: {}, channel: 'shell',

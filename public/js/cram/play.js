@@ -35,17 +35,21 @@ function thingOf(app, r) {
 }
 
 // Its state: {pose: its first body's [x, y, z, qw, qx, qy, qz], joints: {name: position}
-// (its joints of one degree of freedom, their names without its prefix)}.
+// (its joints of one degree of freedom, their names without its prefix), free: {body:
+// pose} (its other bodies on a free joint, an environment's ball: their names without its
+// prefix, their poses in the world)}.
 function stateOf(app, r) {
   const { model: m, data: d } = app, b = r.bodyOffset, end = b + r.visual.inertia.nbody - 1;
-  const joints = {};
+  const joints = {}, free = {};
+  const poseOf = (i) => [...d.xpos.subarray(3 * i, 3 * i + 3), ...d.xquat.subarray(4 * i, 4 * i + 4)].map((v) => round(v));
   for (let i = b; i < end; i++) {
     for (let j = m.body_jntadr[i]; j >= 0 && j < m.body_jntadr[i] + m.body_jntnum[i]; j++) {
+      if (m.jnt_type[j] === 0 && i !== b) free[nameOf(app, 'mjOBJ_BODY', i).slice(r.prefix.length)] = poseOf(i);
       if (m.jnt_type[j] < 2) continue;  // (free, ball)
       joints[nameOf(app, 'mjOBJ_JOINT', j).slice(r.prefix.length)] = round(d.qpos[m.jnt_qposadr[j]]);
     }
   }
-  return { pose: [...d.xpos.subarray(3 * b, 3 * b + 3), ...d.xquat.subarray(4 * b, 4 * b + 4)].map((v) => round(v)), joints };
+  return { pose: poseOf(b), joints, free };
 }
 
 // The lobby's things and state now: lobby_cram.plan's snapshot.

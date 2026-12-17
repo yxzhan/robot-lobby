@@ -209,18 +209,21 @@ export function loadPython(onProgress) {
       cram_start: (restart) => { cramLink().then((c) => (restart ? c.restart() : c.start())).catch(() => {}); },
       cram_state: () => JSON.stringify(cramState ? cramState.state() : { phase: 'off', message: '', error: null, url: null }),
       cram_run: (code) => {
-        const id = ++cramJobs.n;
+        const id = ++cramJobs.n, t0 = performance.now();
         cramJobs.out.set(id, null);
         cramLink().then((c) => c.run(String(code)))
-          .then((r) => cramJobs.out.set(id, r), (err) => cramJobs.out.set(id, { ok: false, error: err.message }));
+          .then((r) => r, (err) => ({ ok: false, error: err.message }))
+          .then((r) => cramJobs.out.set(id, { ...r, timing: { ...r.timing, run: performance.now() - t0, done: performance.now() } }));
         return id;
       },
+      // (its timing: ms, busy (cram.js), run: cram_run to its reply, wait: its reply to this call, a tick's)
       cram_result: (id) => {
         const r = cramJobs.out.get(id);
         if (r === undefined) fail(`no CRAM run ${id}`);
         if (r === null) return null;
         cramJobs.out.delete(id);
-        return JSON.stringify(r);
+        const { done, ...timing } = r.timing;
+        return JSON.stringify({ ...r, timing: { ...timing, wait: performance.now() - done } });
       },
       // cram_load(path): a file of the site (e.g. behaviors/x.cram.py) run in the CRAM
       // kernel, a job as cram_run's. Plans (cram/play.js): cram_snapshot() -> JSON
