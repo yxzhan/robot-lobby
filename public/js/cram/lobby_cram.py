@@ -174,7 +174,8 @@ def _object_kind(model):
 
 
 def _object_mesh(model, out):
-    """An object of the library as one mesh file (`out`, .stl) in its free body's frame,
+    """An object of the library as one mesh file (`out`, .stl; one with a texture an .obj
+    beside it, its .mtl and images) in its free body's frame, and its colour (rgba),
     as MuJoCo has it (its visual meshes, recentred and scaled as MuJoCo does): CRAM's
     body of it, the same shape where the lobby has it."""
     import trimesh
@@ -184,7 +185,8 @@ def _object_mesh(model, out):
     free = next(j for j in range(m.njnt) if m.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE)
     b = m.jnt_bodyid[free]
     R0, p0 = d.xmat[b].reshape(3, 3), d.xpos[b]
-    meshes = []
+    meshes, rgba = [], []  # (rgba: each mesh's colour, its geom's)
+    colour = lambda g: m.mat_rgba[m.geom_matid[g]] if m.geom_matid[g] >= 0 else m.geom_rgba[g]
     for g in range(m.ngeom):
         if m.geom_type[g] != mujoco.mjtGeom.mjGEOM_MESH or m.geom_contype[g] or m.geom_conaffinity[g]:
             continue  # (the visual meshes: no contacts)
@@ -192,11 +194,28 @@ def _object_mesh(model, out):
         v = m.mesh_vert[m.mesh_vertadr[k]:m.mesh_vertadr[k] + m.mesh_vertnum[k]]
         f = m.mesh_face[m.mesh_faceadr[k]:m.mesh_faceadr[k] + m.mesh_facenum[k]]
         R, p = d.geom_xmat[g].reshape(3, 3), d.geom_xpos[g]
-        meshes.append(trimesh.Trimesh(((v @ R.T + p) - p0) @ R0, f, process=False))
-    if not meshes:  # (no visual mesh: its primitives, the visual ones, else the colliding (the wooden tray's boxes, a ball's sphere))
+        v = ((v @ R.T + p) - p0) @ R0
+        mat = m.geom_matid[g]
+        tex = m.mat_texid[mat][int(mujoco.mjtTextureRole.mjTEXROLE_RGB)] if mat >= 0 else -1
+        if tex >= 0 and m.mesh_texcoordnum[k] and m.tex_type[tex] == mujoco.mjtTexture.mjTEXTURE_2D:
+            # (textured, a robocasa object's: each face's corners their own vertices, MuJoCo's
+            # texture coordinates (its v flipped back) and image; written as an OBJ, its .mtl and .png)
+            from PIL import Image
+            tc = m.mesh_texcoord[m.mesh_texcoordadr[k]:m.mesh_texcoordadr[k] + m.mesh_texcoordnum[k]]
+            ft = m.mesh_facetexcoord[m.mesh_faceadr[k]:m.mesh_faceadr[k] + m.mesh_facenum[k]]
+            uv = tc[ft].reshape(-1, 2) * [1, -1] + [0, 1]
+            h, w, c = int(m.tex_height[tex]), int(m.tex_width[tex]), int(m.tex_nchannel[tex])
+            img = Image.fromarray(m.tex_data[m.tex_adr[tex]:m.tex_adr[tex] + h * w * c].reshape(h, w, c)[..., :3].copy())
+            meshes.append(trimesh.Trimesh(v[f].reshape(-1, 3), np.arange(3 * len(f)).reshape(-1, 3), process=False,
+                                          visual=trimesh.visual.TextureVisuals(uv=uv, material=trimesh.visual.material.SimpleMaterial(
+                                              image=img, diffuse=(255 * m.mat_rgba[mat]).astype(np.uint8)))))
+        else:
+            meshes.append(trimesh.Trimesh(v, f, process=False))
+        rgba.append(colour(g))
+    if not meshes:  # (no visual mesh: its primitives (the wooden tray's boxes, a ball's sphere), the visible ones)
         G = mujoco.mjtGeom
         prim = [g for g in range(m.ngeom) if int(m.geom_type[g]) in map(int, (G.mjGEOM_BOX, G.mjGEOM_SPHERE, G.mjGEOM_CAPSULE, G.mjGEOM_CYLINDER, G.mjGEOM_ELLIPSOID))]
-        vis = [g for g in prim if not (m.geom_contype[g] or m.geom_conaffinity[g])]
+        vis = [g for g in prim if colour(g)[3] > 0]  # (all it shows: its boxes and a tray's grips, a box's tape; not an invisible region)
         for g in vis or prim:
             T = np.eye(4)
             T[:3, :3] = R0.T @ d.geom_xmat[g].reshape(3, 3)
@@ -212,10 +231,30 @@ def _object_mesh(model, out):
                 meshes.append(trimesh.creation.cylinder(radius=sz[0], height=2 * sz[1], transform=T))
             else:
                 meshes.append(trimesh.creation.icosphere(subdivisions=3).apply_scale(sz).apply_transform(T))
+            rgba.append(colour(g))
     if not meshes:
         raise ValueError(f"{model}: no mesh, box, sphere, capsule, cylinder or ellipsoid to make CRAM's body of")
-    trimesh.util.concatenate(meshes).export(out)
-    return out
+    if any(isinstance(x.visual, trimesh.visual.TextureVisuals) for x in meshes):
+        out = os.path.splitext(out)[0] + ".obj"
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        trimesh.Scene(meshes).export(out)
+        return out, [1.0, 1.0, 1.0, 1.0]  # (its texture's colours)
+    else:
+        trimesh.util.concatenate(meshes).export(out)
+    a = max(range(len(meshes)), key=lambda i: meshes[i].area)  # (its colour: that of the most of its surface; an STL has none)
+    return out, [float(c) for c in rgba[a]]
+
+
+def _cram_color(rgba):
+    """CRAM's Color of `rgba` (its fields hue, saturation, value, opacity: its constructors
+    differ between CRAM's versions); white if it takes none."""
+    import colorsys
+    from semantic_digital_twin.world_description.geometry import Color
+    h, s, v = colorsys.rgb_to_hsv(*map(float, rgba[:3]))
+    try:
+        return Color(hue=h, saturation=s, value=v, opacity=float(rgba[3]))
+    except TypeError:
+        return Color()
 
 
 def _prefix_names(top, prefix, joints=True):
@@ -713,13 +752,13 @@ class World:
             elif kind == "object":
                 from semantic_digital_twin.specifications.connections import Connection6DoFSpecification
                 from semantic_digital_twin.specifications.kinematic_structure_entities import BodySpecification
-                mesh = _object_mesh(model, os.path.join(here, f"{name}.stl"))
+                mesh, rgba = _object_mesh(model, os.path.join(here, f"{name}.stl"))
                 pose = st.get("pose") or [x, y, z, 1, 0, 0, 0]
                 cname = os.path.splitext(os.path.basename(model))[0]  # (its asset's name: what cramera labels it)
                 taken = {u.get("cram") for u in self.things.values()}
                 cname = next(c for c in [cname] + [f"{cname}_{k}" for k in range(2, 1000)] if c not in taken)
                 t["cram"] = cname
-                spec = BodySpecification.mesh(name=cname, filename=mesh, parent_T_self=HomogeneousTransformationMatrix(data=_pose_matrix(pose).to_np()))
+                spec = BodySpecification.mesh(name=cname, filename=mesh, color=_cram_color(rgba), parent_T_self=HomogeneousTransformationMatrix(data=_pose_matrix(pose).to_np()))
                 cls = _object_kind(model)
                 if cls is not None:
                     cls.get_annotation_specification(name=cname, root_specification=spec, parent_connection_specification=Connection6DoFSpecification()
