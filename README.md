@@ -10,11 +10,6 @@ the page.
 physics runs in your browser, with part of the model library).
 
 
-
-https://github.com/user-attachments/assets/242248f9-c4d9-415c-8fe0-4d691a56f08c
-
-
-
 Physics from the official MuJoCo WASM bindings
 (`@mujoco/mujoco`), rendering with Filament.js (WebGL2, PBR, sun shadows, SSAO).
 No bundler — `public/` is a static site. Its modules sit in `public/js/`

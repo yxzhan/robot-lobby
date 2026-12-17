@@ -72,7 +72,7 @@ PLACE_ABOVE = 0.2            # m: the place's pre-place, GARMI's TCP this far ov
 ON_TRAY = (0.09, 0.15, 0.03)  # m: the bowl on the tray, its middle this near the tray's (along its x, its y) and its bottom
                              # this near the tray's floor
 CHECK_WAIT = 3.0             # s (simulated): the tree waits this long after each check (its log seen)
-LIVE_SYNC = 0.2              # s (wall): CRAM's world taken to the lobby's state this often at most (lobby.CramSync: the
+LIVE_SYNC = 0.05              # s (wall): CRAM's world taken to the lobby's state this often at most (lobby.CramSync: the
                              # cramera viewer following the lobby); None: only as each step is planned
 ROBOT = "garmi"               # the robot CRAM drives: "garmi" or "pr2" (where GARMI stands: GARMI_AT)
 # each: its model, its hands' bodies {hand: its finger's joint}, how far a finger is out closed on something (GARMI's:

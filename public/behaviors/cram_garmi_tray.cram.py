@@ -37,11 +37,12 @@ def close_drawer(p, drawer):
             graspable=handle, standing_position=standing, number_of_grasps=T.GraspsByCloseness.number_of_grasps)), arm=arm))
 
 
-def pick(p, obj, lift=0.1):
+def pick(p, obj, lift=0.1, arm="right"):
     """MoveAndPickUpAction.from_graspable_by_closest_grasps (the grasps closest to where GARMI
     stands, the closest first), but lifting `lift` m after the grasp (PickUpAction's
-    retreat_distance; that one has none: CRAM's default, 0.1)."""
-    g, arm = p.annotation(obj), p.robot.get_right_arm_if_specified()
+    retreat_distance; that one has none: CRAM's default, 0.1), by the `arm` hand ("left", "right")."""
+    g = p.annotation(obj)
+    arm = p.robot.get_left_arm_if_specified() if arm == "left" else p.robot.get_right_arm_if_specified()
     at = Pose(reference_frame=g.root)
     standing = T.variable(T.Pose2Dimensional, domain=T.ReachabilityLocation(target_pose=at, arm=arm, context=p.context))
     return T.a(T.MoveAndPickUpAction)(
