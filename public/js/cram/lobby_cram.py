@@ -359,6 +359,7 @@ def _passive_xml(path, tmp, prefix="", joints=False):
 
 
 TURNED = globals().get("TURNED") or set()  # the drawers' joints _cram_env turned the other way (CRAM's position: the lobby's negated)
+MOVERS = globals().get("MOVERS") or {}  # each body on a hinge or a slide with its handle a body of its own (_cram_env's): ("Door" or "Drawer", its handle's body)
 
 
 def _cram_env(path, tmp):
@@ -369,7 +370,9 @@ def _cram_env(path, tmp):
     (CRAM has a drawer closed at its lower limit; one from 0 up is so already: it opens along
     its axis): the drawer's own handle, its collision geoms farthest out the way it opens (the
     bar, and what is within 3 cm of it: its posts), moved into that body at the bar's centre;
-    a bar 14 cm wide 2.5 cm before its front only where it has none (a flat front)."""
+    a bar 14 cm wide 2.5 cm before its front only where it has none (a flat front). A drawer
+    whose handle is a body of its own already (<drawer>_grip: the private meshes';
+    <drawer>_handle: scripts/handle_bodies.py's) is left as it is: CRAM's reasoner finds it."""
     import xml.etree.ElementTree as ET
     m = mujoco.MjModel.from_xml_path(path)
     d = mujoco.MjData(m)
@@ -391,6 +394,8 @@ def _cram_env(path, tmp):
             el.set("axis", " ".join(f"{-v:g}" for v in axis))
             el.set("range", f"0 {-lo:g}")
             TURNED.add(m.joint(j).name)
+        if any(h is not None and h.find("geom") is not None for h in (bodies.get(f"{name}_grip"), bodies.get(f"{name}_handle"))):
+            continue  # (its handle a body of its own already: CRAM's reasoner finds it)
         out = (-axis if below else axis) / np.linalg.norm(axis)
         # its own handle: its small collision geoms farthest out (the bar), with those near it
         els = [e for e in bodies[name] if e.tag == "geom"]
@@ -430,6 +435,14 @@ def _cram_env(path, tmp):
         ET.SubElement(bodies[name], "body", name=f"{name}_handle", pos=" ".join(f"{v:.4f}" for v in at)).append(
             ET.Element("geom", type="box", size=" ".join(f"{v:.4f}" for v in np.abs(along) * 0.07 + np.abs(out) * 0.012 + [0, 0, 0.01]),
                        contype="1", conaffinity="1", group="3"))
+    for j in range(m.njnt):  # (the doors and drawers by their handles' bodies: World.annotate's)
+        if int(m.jnt_type[j]) not in (mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE):
+            continue
+        name = m.body(m.jnt_bodyid[j]).name
+        handle = next((c for c in bodies[name].findall("body") if c.get("name") in (f"{name}_handle", f"{name}_grip")
+                       and c.find("geom") is not None), None)
+        if handle is not None:
+            MOVERS[name] = ("Door" if int(m.jnt_type[j]) == mujoco.mjtJoint.mjJNT_HINGE else "Drawer", handle.get("name"))
     out_path = os.path.join(tmp, os.path.basename(path))
     tree.write(out_path)
     return out_path
@@ -653,13 +666,14 @@ class World:
         return self.world.get_body_by_name(name=self.cram_name(name))
 
     def annotation(self, name, kind=None):
-        """The semantic annotation (of type `kind`, if given) whose root body is `name`."""
+        """The semantic annotation (of type `kind`, if given: a type or a tuple of them) whose root body is `name`."""
         n = self.cram_name(name)
         for a in self.world.semantic_annotations:
             if getattr(getattr(a, "root", None), "name", None) is not None and a.root.name.name == n \
                     and (kind is None or isinstance(a, kind)):
                 return a
-        raise KeyError(f"{name}: no semantic annotation" + (f" {kind.__name__}" if kind else ""))
+        kinds = kind if isinstance(kind, tuple) else (kind,) if kind else ()
+        raise KeyError(f"{name}: no semantic annotation" + (f" {' or '.join(k.__name__ for k in kinds)}" if kinds else ""))
 
     def objects(self):
         return [n for n, t in self.things.items() if t["role"] == "object"]
@@ -788,20 +802,32 @@ class World:
             self.notes[name] = f"{type(e).__name__}: {e}"[:300]
 
     def annotate(self):
-        """The drawers (and what else CRAM's WorldReasoner finds), and their handles (_cram_env's)."""
+        """What CRAM's WorldReasoner finds, and each door and drawer _cram_env saw (MOVERS: by its
+        joint, its handle a body of its own) a Door or a Drawer with its Handle: the reasoner's, given
+        what it lacks, or made (the reasoner's rules differ between CRAM's versions)."""
         from semantic_digital_twin.reasoning.world_reasoner import WorldReasoner
-        from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer, Handle
+        import semantic_digital_twin.semantic_annotations.semantic_annotations as S
         w = self.world
         with w.modify_world():
             w.add_semantic_annotations(semantic_annotations=WorldReasoner(world=w).infer_semantic_annotations())
-        handles = []
-        for drawer in w.get_semantic_annotations_by_type(semantic_annotation_type=Drawer):
-            hn = f"{drawer.root.name.name}_handle"
-            if drawer.handle is None and w.is_kinematic_structure_entity_in_world_by_name(name=hn):
-                drawer.handle = Handle(root=w.get_body_by_name(name=hn))
-                handles.append(drawer.handle)
-        with w.modify_world():
-            w.add_semantic_annotations(semantic_annotations=handles)
+        roots = lambda cls: {a.root.name.name: a for a in w.get_semantic_annotations_by_type(semantic_annotation_type=cls)}
+        handles, parts, new = roots(S.Handle), {**roots(S.Drawer), **roots(S.Door)}, []
+        for name, (kind, hn) in MOVERS.items():
+            if not (w.is_kinematic_structure_entity_in_world_by_name(name=name) and w.is_kinematic_structure_entity_in_world_by_name(name=hn)):
+                continue
+            h = handles.get(hn)
+            if h is None:
+                h = handles[hn] = S.Handle(root=w.get_body_by_name(name=hn))
+                new.append(h)
+            a = parts.get(name)
+            if a is None:
+                a = getattr(S, kind)(root=w.get_body_by_name(name=name))
+                new.append(a)
+            if getattr(a, "handle", None) is None:
+                a.handle = h
+        if new:
+            with w.modify_world():
+                w.add_semantic_annotations(semantic_annotations=new)
 
     # -- the lobby's state
 

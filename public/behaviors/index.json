@@ -1,5 +1,6 @@
 [
  {"name": "Garmi Handover by CRAM", "file": "cram_garmi_tray.py" },
+ {"name": "PR2 apartment by CRAM", "file": "cram_pr2_apartment.py" },
  {"name": "CRAM teleop recording (empty scene, sync only)", "file": "cram_teleop_record.py" },
  {"name": "microduck_football", "file": "microduck_football.py" },
  {"name": "g1_transport", "file": "g1_transport.py" },

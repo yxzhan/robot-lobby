@@ -4,13 +4,15 @@
 # table's other side stands AICOR's TIAGo, teleoperated (in VR) too. The person, as the
 # G1, lifts the tray off the table and carries it to the kitchen, beside GARMI; GARMI,
 # by CRAM, opens the drawer, takes the bowl out, puts it on the tray the G1 holds and
-# shuts the drawer. (ROBOT = "pr2": the PR2 does it in GARMI's place.)
+# shuts the drawer. First, though, GARMI picks a second bowl, dropped onto the worktop over
+# the drawer stack as it is spawned, with its left hand, and holds it meanwhile.
+# (ROBOT = "pr2": the PR2 does it in GARMI's place.)
 #
 # Each of GARMI's steps is a lobby.CramPlan: CRAM's world brought to the lobby's state of
 # that moment (whatever is spawned: the G1 and TIAGo too, kept clear of), the plan made
-# by this demo's CRAM side (cram_garmi_tray.cram.py: park, open_drawer, pick, place,
-# close_drawer), played back here. Its outcome is checked here (Opened, Check, OnTray),
-# a step tried again if it fails (TRIES), parked first. Every pose is in the world's
+# by this demo's CRAM side (cram_actions.cram.py: park, open_container, close_container,
+# pick, place; each one-armed one by the hand its arm="left"/"right" names), played back here. Its outcome is checked here (Opened, Check, OnTray),
+# a step tried again if it fails (TRIES); the arms parked only before the drawer's steps and at the end. Every pose is in the world's
 # frame; the kitchen's things (the drawer, the bowl in it) follow KITCHEN.
 import math
 import time as _clock
@@ -39,6 +41,11 @@ DRAWER_X, DRAWER_FLOOR = 1.1, 0.6961
 # it is clear of the worktop's front (y 0.2475) and can be lifted out (the worktop over the drawer 5.5 cm above
 # the bowl's rim)
 BOWL_IN_DRAWER = (DRAWER_X, 0.45)
+WORKTOP = 0.86               # the worktop's top (kitchen frame: y 0.2475 to 0.8475 over the drawer stack)
+BOWL2_ON_WORKTOP = (DRAWER_X, 0.35)  # the second bowl (kitchen frame), spawned DROP over the worktop: it falls onto it
+DROP = 0.35                  # m
+BOWL2_PUT = (-0.8, 0.0, 0.86)  # where GARMI puts the worktop's bowl down after the pick (world: x, y, the surface's height)
+PUT_NEAR = (0.08, 0.03)      # m: a bowl put down this near there (across, its bottom over the surface)
 GARMI_AT = (1.1, -1.05, math.pi / 2)  # x, y, yaw: before the drawer stack, facing it (the drawer out to y -0.08; its
                                        # base 0.8 x 0.6 m, its front some 40 cm before its origin; its hands, as spawned, 85 cm: 12 cm short of the drawer out)
 TABLE_AT = (0, -5, 0.0)          # the white table, some 4 m from GARMI
@@ -52,12 +59,16 @@ NOSLIP = 10                  # the noslip post-pass's iterations (a held thing s
 TIMESTEP = 0.005             # s: the physics' step
 CONE = "pyramidal"           # the friction cone
 SYNC = 60                    # a server's world: its states a second
-DRAWER_BODY = DRAWER.removesuffix("_joint")  # (CRAM's body of the drawer: what the bowl lies in)
-TRIES = 5                    # an opening, and a pick (parked first), at most this many times
+DRAWER_BODY = DRAWER.removesuffix("_joint")
+
+# DOOR = "l_kitchen_appliances_w3_glass_door_joint"  # the wall cabinet's door over the drawer stack (a hinge, 0 to 1.92 rad; its handle 1.45 m up)
+DOOR = "l_kitchen_appliances_w4_door_joint"  # the wall cabinet's door over the drawer stack (a hinge, 0 to 1.92 rad; its handle 1.45 m up)
+DOOR_OPENED = 1.0            # rad: the door open this far (CRAM opens it to its upper limit)  # (CRAM's body of the drawer: what the bowl lies in)
+TRIES = 5                    # an opening, a pick, a place at most this many times
 TRAVEL = 0.345               # m: the drawer's travel
 CLOSED = 0.03                # m: the drawer out no more than this: shut (CRAM's CloseAction pushes it to 1 cm out)
 OPENED = 0.7                 # the drawer out this share of its travel: open
-LIFTED = 0.05                # m: an object in a hand (ROBOTS' held near it) and this much over where it lay at first (checked once the arms are parked after the pick:
+LIFTED = 0.05                # m: an object in a hand (ROBOTS' held near it) and this much over where it lay at first (checked right after the pick:
                              # CRAM's pick lifts it only some 3 cm, the bowl hanging tilted from its rim, its middle less)
 WAIT_FOR_G1 = True          # False: no waiting for the G1 to bring the tray: GARMI drives to it where it lies (on the
                              # white table, some 4 m off) and puts the bowl on it there (to try the place alone)
@@ -66,7 +77,7 @@ TRAY_STILL = 1.0             # s (simulated): and still this long (moving less t
 TRAY_REST = 0.003            # m
 TRAY_FLOOR = 0.012           # m: the tray's floor over its body's origin (its board's top)
 BOWL_ORIGIN = 0.0325         # m: the bowl's free body over its bottom
-PICK_LIFT = 0.2              # m: the pick's hand rises this much with the object after the grasp (cram_garmi_tray.cram.py pick's lift; CRAM's default 0.1)
+PICK_LIFT = 0.2              # m: the pick's hand rises this much with the object after the grasp (cram_actions.cram.py pick's lift; CRAM's default 0.1)
 PLACE_ABOVE = 0.2            # m: the place's pre-place, GARMI's TCP this far over where it lets the bowl go (clear of the
                              # tray's 11 cm end boards and the G1's hands), coming straight down from there (coraplex's: 0.1)
 ON_TRAY = (0.09, 0.15, 0.03)  # m: the bowl on the tray, its middle this near the tray's (along its x, its y) and its bottom
@@ -87,7 +98,7 @@ ROBOTS = {
 SAVE_AS = f"{ROBOT}_handover"       # the live recording saved as this scene and the time (garmi_tray_1203_154210) once GARMI's
                              # last step is done, or one failed for good (garmi_tray_failed_<time>); None: not saved
 
-plan = {}                    # the lobby's names: "kitchen", "table", "tray", "bowl", "robot" (ROBOT), "g1", "tiago"
+plan = {}                    # the lobby's names: "kitchen", "table", "tray", "bowl", "bowl2" (the worktop's), "robot" (ROBOT), "g1", "tiago"
 state = {}                   # "lay": where each lay at first
 
 
@@ -104,12 +115,13 @@ def things():
             (TABLE, *TABLE_AT, 0.0),
             (TRAY, *TRAY_AT, TOP),
             (BOWL, bx, by, KITCHEN[2], DRAWER_FLOOR + 0.002),
+            (BOWL, *kitchen(*BOWL2_ON_WORKTOP)[:2], KITCHEN[2], WORKTOP + DROP),
             (ROBOTS[ROBOT]["model"], *GARMI_AT, 0.0),
             *[(model, *at, 0.0) for _, model, at in TELEOP]]
 
 
 def obj_pose(name):
-    b = lobby.body(f"{plan[name]}/{'root' if name == 'bowl' else 'wooden_tray'}")  # (a library object's free body)
+    b = lobby.body(f"{plan[name]}/{'root' if name.startswith('bowl') else 'wooden_tray'}")  # (a library object's free body)
     return [b["x"], b["y"], b["z"], *b["quat"]]
 
 
@@ -155,9 +167,9 @@ def drawer():
 
 
 def step(name, make, *args, **kwargs):
-    """A step: CRAM plans it from the lobby's state now (`make`: cram_garmi_tray.cram.py's), the lobby plays it back."""
+    """A step: CRAM plans it from the lobby's state now (`make`: cram_actions.cram.py's), the lobby plays it back."""
     return lobby.CramPlan(name, lambda: plan["robot"], make, *args,
-                          held=lambda: [plan[o] for o in ("bowl",) if in_hand(o)], **kwargs)
+                          held=lambda: [plan[o] for o in ("bowl", "bowl2") if in_hand(o)], **kwargs)
 
 
 def save(failed=False):
@@ -187,7 +199,7 @@ class Ready(py_trees.behaviour.Behaviour):
     CRAM's) and its base controller off (CRAM's plans set its base's joints' targets). The teleoperated robots' (G1, TIAGo) controllers are left as they are (the people's, in VR)."""
 
     def update(self):
-        plan.update(zip(("kitchen", "table", "tray", "bowl", "robot", *(t[0] for t in TELEOP)), spawn.names))
+        plan.update(zip(("kitchen", "table", "tray", "bowl", "bowl2", "robot", *(t[0] for t in TELEOP)), spawn.names))
         ph = lobby.physics()
         want = dict(noslip_iterations=NOSLIP, cone=CONE, timestep=TIMESTEP, **({"stateHz": SYNC} if lobby.networked() else {}))
         if any(ph.get(k) != v if isinstance(v, str) else abs((ph.get(k) or 0) - v) > 1e-9 for k, v in want.items()):
@@ -202,19 +214,19 @@ class Ready(py_trees.behaviour.Behaviour):
         if todo:
             self.feedback_message = ", ".join(f"{k} {'on' if on else 'off'}" for k, on in todo) + "…"
             return Status.RUNNING
-        state["lay"] = {n: obj_pose(n) for n in ("bowl", "tray")}  # (where they lie: Check's)
+        state["lay"] = {n: obj_pose(n) for n in ("bowl", "bowl2", "tray")}  # (where they lie: Check's)
         print("the scene:", ", ".join(f"{k} {v}" for k, v in plan.items()))
         return Status.SUCCESS
 
 
 class Check(py_trees.behaviour.Behaviour):
-    """A pick's outcome in the lobby, once the arms are parked after it: `obj` in a hand
-    (ROBOTS' held of it, LIFTED over where it lay at first), and the drawer how far out. FAILURE
+    """A pick's outcome in the lobby, right after it (the hand lifted PICK_LIFT): `obj` in a hand
+    (ROBOTS' held of it, `lifted` over where it lay at first), and the drawer how far out. FAILURE
     else. Its outcome held CHECK_WAIT s (simulated) before it is given (its log seen)."""
 
-    def __init__(self, name, obj):
+    def __init__(self, name, obj, lifted=LIFTED):
         super().__init__(name)
-        self.obj = obj
+        self.obj, self.lifted = obj, lifted
 
     def initialise(self):
         self.outcome = self.t = None
@@ -229,7 +241,7 @@ class Check(py_trees.behaviour.Behaviour):
     def check(self):
         o = obj_pose(self.obj)
         off, up = hand_off(self.obj), o[2] - state["lay"][self.obj][2]
-        ok = in_hand(self.obj) and up >= LIFTED
+        ok = in_hand(self.obj) and up >= self.lifted
         self.feedback_message = (f"the {self.obj} {off * 100:.0f} cm from the hand, {up * 100:+.0f} cm; "
                                  f"the drawer {joints('kitchen').get(DRAWER, 0) * 100:.0f} cm out")
         print(f"{self.name}: {'ok' if ok else 'failed'}: {self.feedback_message}")
@@ -254,6 +266,29 @@ class Opened(py_trees.behaviour.Behaviour):
             ok = d <= CLOSED if self.shut else d >= OPENED * TRAVEL
             self.outcome, self.t = Status.SUCCESS if ok else Status.FAILURE, lobby.time()
             self.feedback_message = f"the drawer {d * 100:.0f} cm out"
+            if self.wait:
+                print(f"{self.name}: {'ok' if self.outcome == Status.SUCCESS else 'failed'}: {self.feedback_message}")
+        if lobby.time() - self.t < self.wait:
+            return Status.RUNNING
+        return self.outcome
+
+
+class DoorOpened(py_trees.behaviour.Behaviour):
+    """Whether the door (DOOR) is open DOOR_OPENED here: SUCCESS so, else FAILURE. Its
+    outcome held `wait` s (simulated) when it is a check (its log seen)."""
+
+    def __init__(self, name, wait=0.0):
+        super().__init__(name)
+        self.wait = wait
+
+    def initialise(self):
+        self.outcome = self.t = None
+
+    def update(self):
+        if self.outcome is None:
+            a = joints("kitchen").get(DOOR, 0.0)
+            self.outcome, self.t = Status.SUCCESS if a >= DOOR_OPENED else Status.FAILURE, lobby.time()
+            self.feedback_message = f"the door open {math.degrees(a):.0f}°"
             if self.wait:
                 print(f"{self.name}: {'ok' if self.outcome == Status.SUCCESS else 'failed'}: {self.feedback_message}")
         if lobby.time() - self.t < self.wait:
@@ -289,7 +324,7 @@ class WaitForTray(py_trees.behaviour.Behaviour):
 
 
 class OnTray(py_trees.behaviour.Behaviour):
-    """A place's outcome in the lobby, once the arms are parked after it: the bowl on the
+    """A place's outcome in the lobby, right after it (the hand gone up, open): the bowl on the
     tray (its middle ON_TRAY of the tray's, along its x and its y; its bottom on the
     tray's floor: not hanging from a hand parked). FAILURE else. Its outcome held CHECK_WAIT s."""
 
@@ -316,10 +351,38 @@ class OnTray(py_trees.behaviour.Behaviour):
         return Status.SUCCESS if ok else Status.FAILURE
 
 
+class Placed(py_trees.behaviour.Behaviour):
+    """A place's outcome in the lobby, right after it: `obj` out of the hands, its middle
+    PUT_NEAR[0] of `at` across, its bottom PUT_NEAR[1] of `at`'s height. FAILURE else.
+    Its outcome held CHECK_WAIT s."""
+
+    def __init__(self, name, obj, at):
+        super().__init__(name)
+        self.obj, self.at = obj, at
+
+    def initialise(self):
+        self.outcome = self.t = None
+
+    def update(self):
+        if self.outcome is None:
+            self.outcome, self.t = self.check(), lobby.time()
+        if lobby.time() - self.t < CHECK_WAIT:
+            return Status.RUNNING
+        return self.outcome
+
+    def check(self):
+        b, (x, y, z) = obj_pose(self.obj), self.at
+        off, up = math.hypot(b[0] - x, b[1] - y), b[2] - BOWL_ORIGIN - z
+        ok = not in_hand(self.obj) and off <= PUT_NEAR[0] and abs(up) <= PUT_NEAR[1]
+        self.feedback_message = f"the {self.obj} {off * 100:.0f} cm from there, its bottom {up * 100:+.1f} cm over it"
+        print(f"{self.name}: {'ok' if ok else 'failed'}: {self.feedback_message}")
+        return Status.SUCCESS if ok else Status.FAILURE
+
+
 class Held(py_trees.behaviour.Behaviour):
     """Whether `obj` is picked up already, by the lobby (in_hand; CRAM's hand made to hold
     it too as each step is planned: step's held): SUCCESS so (not picked again, from
-    the hand: a pick whose park after it failed), else FAILURE."""
+    the hand: a pick whose check failed only by its height), else FAILURE."""
 
     def __init__(self, obj):
         super().__init__(f"{obj} held already?")
@@ -332,55 +395,81 @@ class Held(py_trees.behaviour.Behaviour):
         return Status.SUCCESS if held else Status.FAILURE
 
 
-def open_drawer():
-    """The drawer opened (CRAM's MoveAndOpenAction), parked first, again if it is not
-    out OPENED of its travel (TRIES); nothing done if it is already."""
+def open_drawer(arm="right"):
+    """The drawer opened (CRAM's MoveAndOpenAction) by the `arm` hand, parked first, again if
+    it is not out OPENED of its travel (TRIES); nothing done if it is already."""
     return py_trees.composites.Selector("the drawer open", memory=True, children=[
         Opened("the drawer open already?"),
-        py_trees.decorators.Retry("open the drawer, again if it fails", py_trees.composites.Sequence(
+        py_trees.decorators.Retry(f"open the drawer ({arm} hand), again if it fails", py_trees.composites.Sequence(
             "park, open the drawer", memory=True, children=[
-                step("park", "park"), step("open the drawer", "open_drawer", drawer), Opened("open the drawer: check", wait=CHECK_WAIT)]), TRIES)])
+                step("park", "park"), step("open the drawer", "open_container", drawer, arm=arm), Opened("open the drawer: check", wait=CHECK_WAIT)]), TRIES)])
 
 
-def close_drawer():
-    """The drawer pushed shut (CRAM's CloseAction by its handle),
+def open_door(arm="right"):
+    """The door (DOOR) opened (CRAM's MoveAndOpenAction by its handle) by the `arm` hand
+    ("left", "right"), again if it is not out DOOR_OPENED (TRIES); nothing done if it is already."""
+    door = lambda: f"{plan['kitchen']}/{DOOR.removesuffix('_joint')}"
+    return py_trees.composites.Selector("the door open", memory=True, children=[
+        DoorOpened("the door open already?"),
+        py_trees.decorators.Retry(f"open the door ({arm} hand), again if it fails", py_trees.composites.Sequence(
+            "open the door, check", memory=True, children=[
+                step("open the door", "open_container", door, arm=arm), DoorOpened("open the door: check", wait=CHECK_WAIT)]), TRIES)])
+
+
+def close_drawer(arm="right"):
+    """The drawer pushed shut (CRAM's CloseAction by its handle) by the `arm` hand,
     parked first, again if it is still out more than CLOSED (TRIES); then parked."""
     return py_trees.composites.Sequence("the drawer shut, parked", memory=True, children=[
         py_trees.composites.Selector("the drawer shut", memory=True, children=[
             Opened("the drawer shut already?", shut=True),
-            py_trees.decorators.Retry("close the drawer, again if it fails", py_trees.composites.Sequence(
+            py_trees.decorators.Retry(f"close the drawer ({arm} hand), again if it fails", py_trees.composites.Sequence(
                 "park, close the drawer", memory=True, children=[
-                    step("park", "park"), step("close the drawer", "close_drawer", drawer),
+                    step("park", "park"), step("close the drawer", "close_container", drawer, arm=arm),
                     Opened("close the drawer: check", wait=CHECK_WAIT, shut=True)]), TRIES)]),
         step("park", "park")])
 
 
-def take_out(obj):
-    """`obj` picked up (parked first; not if it is held already: Held), the arms parked
-    after (it lifted out, held before GARMI), then checked (Check), again if it fails
-    (TRIES): each try looks whether it is held already first."""
-    return py_trees.decorators.Retry(f"take {obj} out, again if it fails", py_trees.composites.Sequence(
-        f"pick {obj}, park, check", memory=True, children=[
+def take_out(obj, arm="right", lifted=LIFTED):
+    """`obj` picked up by the `arm` hand (not if it is held already: Held), then checked
+    (Check: `lifted` over where it lay), again if it fails (TRIES): each try looks whether
+    it is held already first. No park before or after (the next step's plan starts from
+    the arms as they are)."""
+    return py_trees.decorators.Retry(f"take {obj} ({arm} hand), again if it fails", py_trees.composites.Sequence(
+        f"pick {obj}, check", memory=True, children=[
             py_trees.composites.Selector(f"{obj} picked up", memory=True, children=[
-                Held(obj), py_trees.composites.Sequence(f"park, pick {obj}", memory=True, children=[step("park", "park"), step(f"pick {obj}", "pick", lambda: plan[obj], lift=PICK_LIFT)])]),
-                step("park", "park"),
-                Check(f"pick {obj}: check", obj)
-            ]), TRIES)
+                Held(obj), step(f"pick {obj}", "pick", lambda: plan[obj], lift=PICK_LIFT, arm=arm)]),
+            Check(f"pick {obj}: check", obj, lifted)]), TRIES)
 
 
-def onto_tray(obj):
-    """`obj` (held) put on the tray once the G1 holds it near and still (WaitForTray),
-    the arms parked after, then checked (OnTray), again if it fails (TRIES)."""
-    return py_trees.decorators.Retry(f"{obj} onto the tray, again if it fails", py_trees.composites.Sequence(
-        f"wait for the tray, place {obj}, park, check", memory=True, children=[
+def onto_tray(obj, arm="right"):
+    """`obj` (held in the `arm` hand) put on the tray once the G1 holds it near and still
+    (WaitForTray), then checked (OnTray), again if it fails (TRIES). No park after."""
+    return py_trees.decorators.Retry(f"{obj} onto the tray ({arm} hand), again if it fails", py_trees.composites.Sequence(
+        f"wait for the tray, place {obj}, check", memory=True, children=[
             py_trees.composites.Selector(f"{obj} put down", memory=True, children=[
-                py_trees.decorators.Inverter(f"{obj} not held?", Held(obj)),  # (put down already: parked, checked again)
+                py_trees.decorators.Inverter(f"{obj} not held?", Held(obj)),  # (put down already: checked again)
                 py_trees.composites.Sequence(f"wait for the tray, place {obj}", memory=True, children=[
-                    *([WaitForTray("wait for the tray (the G1's)")] if WAIT_FOR_G1 else []), step(f"place {obj}", "place", lambda: plan[obj], on_tray, above=PLACE_ABOVE)])]),
-            step("park", "park"), OnTray(f"place {obj}: check")]), TRIES)
+                    *([WaitForTray("wait for the tray (the G1's)")] if WAIT_FOR_G1 else []), step(f"place {obj}", "place", lambda: plan[obj], on_tray, above=PLACE_ABOVE, arm=arm)])]),
+            OnTray(f"place {obj}: check")]), TRIES)
+
+
+def put_down(obj, at, arm="right"):
+    """`obj` (held in the `arm` hand) put down at `at` (x, y, the surface's height), then
+    checked (Placed), again if it fails (TRIES). No park after."""
+    target = (at[0], at[1], at[2] + BOWL_ORIGIN)  # (its free body's)
+    return py_trees.decorators.Retry(f"{obj} put down ({arm} hand), again if it fails", py_trees.composites.Sequence(
+        f"place {obj}, check", memory=True, children=[
+            py_trees.composites.Selector(f"{obj} put down", memory=True, children=[
+                py_trees.decorators.Inverter(f"{obj} not held?", Held(obj)),  # (put down already: checked again)
+                step(f"place {obj}", "place", lambda: plan[obj], target, above=PLACE_ABOVE, arm=arm)]),
+            Placed(f"place {obj}: check", obj, at)]), TRIES)
 
 
 tasks = py_trees.composites.Sequence("GARMI's steps", memory=True, children=[
+    # open_door(arm="left"),       # (opens the wall cabinet's door over the drawer stack)
+    open_door(arm="right"),       # (opens the wall cabinet's door over the drawer stack)
+    take_out("bowl2", "left"),  # (GARMI picks the worktop's bowl)
+    put_down("bowl2", BOWL2_PUT, "left"),  # (and puts it down at BOWL2_PUT)
     open_drawer(),     # (GARMI opens the drawer)
     take_out("bowl"),  # (and takes the bowl out)
     onto_tray("bowl"),  # (and puts it on the tray the G1 holds)
@@ -392,10 +481,10 @@ steps = py_trees.composites.Selector("GARMI's steps, the recording saved", memor
     # py_trees.composites.Sequence("a step failed: save, fail", memory=True, children=[
     #     save(failed=True), py_trees.behaviours.Failure("a step failed")]),
 ]) if SAVE_AS else tasks
-spawn = lobby.Spawn("kitchen, table, tray, bowl, GARMI, G1 and TIAGo", things)
+spawn = lobby.Spawn("kitchen, table, tray, two bowls, GARMI, G1 and TIAGo", things)
 root = py_trees.composites.Sequence("GARMI (CRAM); G1, TIAGo (teleoperated): the bowl onto the tray", memory=True, children=[
     spawn,
-    lobby.Cram(restart=True, on_ready=open_viewer, load="behaviors/cram_garmi_tray.cram.py"),  # (a fresh CRAM kernel)
+    lobby.Cram(restart=True, on_ready=open_viewer, load="behaviors/cram_actions.cram.py"),  # (a fresh CRAM kernel)
     Ready("Ready"),
     lobby.Wait(1.0),  # (the bowl and the tray settled)
     # (the sync goes on after GARMI's steps are done, until the tree is stopped: the Parallel stays RUNNING)
