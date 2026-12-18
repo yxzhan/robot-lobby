@@ -359,90 +359,28 @@ def _passive_xml(path, tmp, prefix="", joints=False):
 
 
 TURNED = globals().get("TURNED") or set()  # the drawers' joints _cram_env turned the other way (CRAM's position: the lobby's negated)
-MOVERS = globals().get("MOVERS") or {}  # each body on a hinge or a slide with its handle a body of its own (_cram_env's): ("Door" or "Drawer", its handle's body)
 
 
 def _cram_env(path, tmp):
-    """The environment at `path` as CRAM is to read it (a copy in `tmp`, the lobby's
-    model unchanged): each drawer (a body with a slide joint whose range goes below 0
-    to 0, or from 0 up) with its handle in a body of its own, <drawer>_handle (CRAM opens a
-    drawer by its handle), and, one whose range goes below 0, its joint turned the other way
-    (CRAM has a drawer closed at its lower limit; one from 0 up is so already: it opens along
-    its axis): the drawer's own handle, its collision geoms farthest out the way it opens (the
-    bar, and what is within 3 cm of it: its posts), moved into that body at the bar's centre;
-    a bar 14 cm wide 2.5 cm before its front only where it has none (a flat front). A drawer
-    whose handle is a body of its own already (<drawer>_grip: the private meshes';
-    <drawer>_handle: scripts/handle_bodies.py's) is left as it is: CRAM's reasoner finds it."""
+    """The environment at `path` as CRAM is to read it (a copy in `tmp`, the lobby's model
+    unchanged): its files' paths absolute, and each drawer whose slide's range goes below 0
+    to 0 turned the other way (CRAM has a drawer closed at its lower limit). Its doors and
+    drawers CRAM's reasoner finds by their handles, each a body of its own fixed to its part
+    (the assets' conversions see to it)."""
     import xml.etree.ElementTree as ET
     m = mujoco.MjModel.from_xml_path(path)
-    d = mujoco.MjData(m)
-    mujoco.mj_forward(m, d)
     tree = ET.parse(path)
     top = tree.getroot()
     _absolute_files(top, os.path.dirname(os.path.abspath(path)), tmp)
-    bodies = {b.get("name"): b for b in top.iter("body")}
+    joints = {e.get("name"): e for e in top.iter("joint")}
     for j in range(m.njnt):
         lo, hi = m.jnt_range[j]
-        below, above = lo < 0 and abs(hi) < 1e-9, abs(lo) < 1e-9 and hi > 0  # (closed at 0: opening the other way, along its axis)
-        if m.jnt_type[j] != mujoco.mjtJoint.mjJNT_SLIDE or not (below or above):
+        if m.jnt_type[j] != mujoco.mjtJoint.mjJNT_SLIDE or not (lo < 0 and abs(hi) < 1e-9):
             continue
-        b = m.jnt_bodyid[j]
-        name = m.body(b).name
-        el = next(e for e in bodies[name].iter("joint") if e.get("name") == m.joint(j).name)
-        axis = np.array([float(v) for v in (el.get("axis") or "0 0 1").split()])
-        if below:
-            el.set("axis", " ".join(f"{-v:g}" for v in axis))
-            el.set("range", f"0 {-lo:g}")
-            TURNED.add(m.joint(j).name)
-        if any(h is not None and h.find("geom") is not None for h in (bodies.get(f"{name}_grip"), bodies.get(f"{name}_handle"))):
-            continue  # (its handle a body of its own already: CRAM's reasoner finds it)
-        out = (-axis if below else axis) / np.linalg.norm(axis)
-        # its own handle: its small collision geoms farthest out (the bar), with those near it
-        els = [e for e in bodies[name] if e.tag == "geom"]
-        gs = [g for g in range(m.ngeom) if m.geom_bodyid[g] == b]
-        coll = [g for g in gs if m.geom_contype[g] or m.geom_conaffinity[g]]
-        small = [g for g in coll if np.max(m.geom_size[g]) < 0.12]
-        if small and len(els) == len(gs):
-            bar = max(small, key=lambda g: m.geom_pos[g] @ out)
-            if (m.geom_pos[bar] @ out) > max((m.geom_pos[g] @ out for g in coll if g not in small), default=-1e9):
-                at = m.geom_pos[bar].copy()
-                hb = ET.SubElement(bodies[name], "body", name=f"{name}_handle", pos=" ".join(f"{v:.6g}" for v in at))
-                for g in small:
-                    if (m.geom_pos[bar] - m.geom_pos[g]) @ out < 0.03:
-                        el_g = els[gs.index(g)]
-                        bodies[name].remove(el_g)
-                        el_g.set("pos", " ".join(f"{v:.6g}" for v in m.geom_pos[g] - at))
-                        el_g.set("quat", " ".join(f"{v:.6g}" for v in m.geom_quat[g]))
-                        hb.append(el_g)
-                continue
-        # none: a bar before its front, its collision geoms' farthest along the way it opens, in its frame
-        R0, p0 = d.xmat[b].reshape(3, 3), d.xpos[b]
-        pts = []
-        for g in coll:
-            c, h = m.geom_aabb[g][:3], m.geom_aabb[g][3:]
-            R = d.geom_xmat[g].reshape(3, 3)
-            for sx in (-1, 1):
-                for sy in (-1, 1):
-                    for sz in (-1, 1):
-                        pts.append(R0.T @ (d.geom_xpos[g] + R @ (c + h * [sx, sy, sz]) - p0))
-        if not pts:
-            continue
-        pts = np.array(pts)
-        front = pts[np.argmax(pts @ out)] @ out
-        centre = (pts.min(0) + pts.max(0)) / 2
-        at = centre - (centre @ out) * out + (front + 0.025) * out
-        along = np.cross([0, 0, 1.0], out)
-        ET.SubElement(bodies[name], "body", name=f"{name}_handle", pos=" ".join(f"{v:.4f}" for v in at)).append(
-            ET.Element("geom", type="box", size=" ".join(f"{v:.4f}" for v in np.abs(along) * 0.07 + np.abs(out) * 0.012 + [0, 0, 0.01]),
-                       contype="1", conaffinity="1", group="3"))
-    for j in range(m.njnt):  # (the doors and drawers by their handles' bodies: World.annotate's)
-        if int(m.jnt_type[j]) not in (mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE):
-            continue
-        name = m.body(m.jnt_bodyid[j]).name
-        handle = next((c for c in bodies[name].findall("body") if c.get("name") in (f"{name}_handle", f"{name}_grip")
-                       and c.find("geom") is not None), None)
-        if handle is not None:
-            MOVERS[name] = ("Door" if int(m.jnt_type[j]) == mujoco.mjtJoint.mjJNT_HINGE else "Drawer", handle.get("name"))
+        el = joints[m.joint(j).name]
+        el.set("axis", " ".join(f"{-float(v):g}" for v in (el.get("axis") or "0 0 1").split()))
+        el.set("range", f"0 {-lo:g}")
+        TURNED.add(m.joint(j).name)
     out_path = os.path.join(tmp, os.path.basename(path))
     tree.write(out_path)
     return out_path
@@ -802,32 +740,11 @@ class World:
             self.notes[name] = f"{type(e).__name__}: {e}"[:300]
 
     def annotate(self):
-        """What CRAM's WorldReasoner finds, and each door and drawer _cram_env saw (MOVERS: by its
-        joint, its handle a body of its own) a Door or a Drawer with its Handle: the reasoner's, given
-        what it lacks, or made (the reasoner's rules differ between CRAM's versions)."""
+        """What CRAM's WorldReasoner finds: the drawers and doors by their handles' bodies, …"""
         from semantic_digital_twin.reasoning.world_reasoner import WorldReasoner
-        import semantic_digital_twin.semantic_annotations.semantic_annotations as S
         w = self.world
         with w.modify_world():
             w.add_semantic_annotations(semantic_annotations=WorldReasoner(world=w).infer_semantic_annotations())
-        roots = lambda cls: {a.root.name.name: a for a in w.get_semantic_annotations_by_type(semantic_annotation_type=cls)}
-        handles, parts, new = roots(S.Handle), {**roots(S.Drawer), **roots(S.Door)}, []
-        for name, (kind, hn) in MOVERS.items():
-            if not (w.is_kinematic_structure_entity_in_world_by_name(name=name) and w.is_kinematic_structure_entity_in_world_by_name(name=hn)):
-                continue
-            h = handles.get(hn)
-            if h is None:
-                h = handles[hn] = S.Handle(root=w.get_body_by_name(name=hn))
-                new.append(h)
-            a = parts.get(name)
-            if a is None:
-                a = getattr(S, kind)(root=w.get_body_by_name(name=name))
-                new.append(a)
-            if getattr(a, "handle", None) is None:
-                a.handle = h
-        if new:
-            with w.modify_world():
-                w.add_semantic_annotations(semantic_annotations=new)
 
     # -- the lobby's state
 
