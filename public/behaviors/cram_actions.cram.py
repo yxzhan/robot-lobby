@@ -14,6 +14,7 @@ from krrood_spatial_math.spatial_types import Pose3Dimensional as Pose
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Door, Drawer
 
 CONTAINERS = (Drawer, Door)  # what opens and closes by its handle
+SPEED = {Drawer: 0.005, Door: 0.05}  # m/s, rad/s: a drawer's and a door's joint moved no faster (CRAM's MJCF default: 1)
 
 
 def _arm(p, arm):
@@ -42,7 +43,11 @@ def _by_handle(p, container, arm, action):
     """`container` (a drawer or a door: the lobby's "r1/<its body>") moved by its handle with
     `action` (OpenAction: to its upper limit; CloseAction: to its lower), by the `arm` hand: as
     MoveAndOpenAction.from_handle_by_closest_grasps, which has OpenAction only."""
-    a, handle = _arm(p, arm), p.annotation(container, CONTAINERS).handle
+    c = p.annotation(container, CONTAINERS)
+    a, handle = _arm(p, arm), c.handle
+    limits = c.root.parent_connection.dof.limits
+    speed = next(v for k, v in SPEED.items() if isinstance(c, k))
+    limits.lower.velocity, limits.upper.velocity = -speed, speed
     standing, navigate, face = _approach(p, Pose(reference_frame=handle.root), a, reach_fraction=T.ReachFraction.ACCESSING)
     return T.a(T.MoveAndOpenAction)(navigate=navigate, face_and_look_at=face,
                                     open_container=T.a(action)(grasp_candidate=_grasps(handle, standing), arm=a))
